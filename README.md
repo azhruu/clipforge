@@ -1,21 +1,84 @@
-# ClipForge 🎬
+# ClipForge 🎬 — Local AI Video Generation Studio
 
-**Local, free, unlimited short-video generator.** Upload an inspiration
-video to capture its style, paste a script, and ClipForge builds a
-finished vertical video on your own computer — AI voiceover, animated
-scenes, burned-in captions, ready for YouTube Shorts, TikTok and Reels.
-No subscriptions, no credits, no uploads to anyone's cloud.
+A fully automated, locally hosted AI video generation studio. Upload
+inspiration videos, provide a script or topic, click **Generate**, and
+receive a complete, original, YouTube-ready video — generated with
+locally running open-source AI models on your own computer.
 
-**Live page:** https://azhruu.github.io/clipforge/
+**No paid cloud APIs. No subscriptions. No per-video charges. No
+third-party usage quotas.** Generation speed depends on your hardware
+(GPU, VRAM, RAM); the software itself imposes no limits.
 
-## How it works
+**Project page:** https://azhruu.github.io/clipforge/
 
-1. **Inspiration (optional)** — drop in a video whose style you like.
-   ClipForge reads its aspect ratio, scene pacing and colour palette.
-2. **Script** — paste your narration. Around 155 words makes a
-   one-minute video.
-3. **Generate** — the script is split into scenes, voiced, styled from
-   your inspiration profile, captioned, and rendered to MP4.
+## Core concept
+
+1. Upload one or more inspirational / reference videos.
+2. Paste a script, or enter a topic and let the system write one.
+3. The system analyses the references — visual style, storytelling
+   structure, pacing, transitions, presentation — and generates a
+   completely new, original video from your script, guided by that
+   style. Reference videos are inspiration, never copied content.
+4. Everything runs locally with minimal manual intervention.
+
+## Features
+
+### Reference video analysis
+- Scene, transition and pacing detection
+- Visual style and colour palette extraction
+- Storytelling / scene-structure patterns
+
+### Script processing
+- Paste your own script, or generate one from a topic
+- Automatic scene breakdown with visual prompts per scene
+- Narration matched to scene duration
+
+### Local AI generation
+- Open-source models running on your GPU/CPU — no paid APIs
+- Text-to-video and image-to-video scene generation
+- Regenerate any single scene without restarting the project
+- Modular model backends (Wan, LTX-Video, ComfyUI, Stable Diffusion
+  family — evaluated for quality, VRAM, licensing and speed)
+
+### Voiceover
+- Realistic local TTS (Piper), male and female voices
+- Multiple languages
+- Upload your own voice recording instead
+
+### Automatic editing
+- Scene arrangement and voice synchronisation
+- Background music and sound effects
+- Subtitles and captions
+- Transitions and scene-duration adjustment
+- MP4 export (H.264/H.265)
+
+### Output
+- Durations: 1:00, 1:30, 2:00, or custom
+- Formats: YouTube Shorts 9:16, standard YouTube 16:9
+- 1080p, 30/60 FPS where hardware permits
+
+### Dashboard
+- New project, reference uploads, script editor
+- Scene generator with per-scene status and generation progress
+- Voiceover settings, video preview, scene-by-scene editing
+- Project history, local model management, GPU/CPU monitoring
+
+## Current status
+
+Working today (v0.1):
+
+- ✅ Inspiration analysis: aspect ratio, scene pacing, colour palette
+- ✅ Script → scene breakdown matched to reference pacing
+- ✅ Local Piper voiceover (offline) + optional Edge voices
+- ✅ Styled animated scenes with keyword typography and slow pan
+- ✅ Burned-in captions, scene progress, MP4 render (1080×1920)
+- ✅ Localhost web UI and CLI
+
+In progress — see [ROADMAP.md](ROADMAP.md): local diffusion
+text/image-to-video backends (Wan / LTX-Video via ComfyUI), topic-to-
+script with a local LLM, karaoke captions with Whisper, music and
+sound effects, full dashboard with model management and hardware
+monitoring, batch generation.
 
 ## Quick start
 
@@ -30,53 +93,32 @@ python3 -m venv .venv
 .venv/bin/python -m clipforge         # opens http://localhost:8765
 ```
 
-Then open **http://localhost:8765**, upload an inspiration video,
-paste a script, and hit **Generate video**.
-
-## Command line
+Open **http://localhost:8765**, upload an inspiration video, paste a
+script (~155 words ≈ one minute), and hit **Generate video**.
 
 ```bash
-# Analyse an inspiration video's style
+# Command line
 .venv/bin/python -m clipforge analyze inspo.mp4
-
-# Generate from a script file
 .venv/bin/python -m clipforge generate \
   --script-file script.txt --title "My Short" --inspo inspo.mp4
 ```
 
-## Voices
-
-| Voice | How it runs | Notes |
-|---|---|---|
-| **Piper** (default) | Fully local, offline | Free forever, unlimited, nothing leaves your PC |
-| **Edge** | Online (Microsoft neural voices) | More natural, needs internet |
-
-## What it is — and isn't
-
-ClipForge is a local production pipeline: script → voice → styled
-scenes → captions → render. It is not a text-to-video diffusion model
-like Sora or Runway; those need a high-end GPU and still produce
-few-second clips. ClipForge runs on an ordinary computer and produces
-complete, upload-ready one-minute videos, as many as you want.
-
-## Project layout
+## Architecture
 
 ```
 clipforge/
-  analyze.py    inspiration style extraction (ffprobe + scene cuts + palette)
-  tts.py        Piper (local) and Edge (online) voice backends
-  render.py     scene backgrounds, caption cards, ffmpeg assembly
+  analyze.py    reference analysis (ffprobe, scene cuts, palette)
+  tts.py        local Piper + Edge voice backends
+  render.py     scene visuals, caption cards, ffmpeg assembly
   generate.py   script -> scenes -> finished MP4 pipeline
-  app.py        localhost web UI (standard library only)
+  app.py        localhost dashboard (standard library only)
   __main__.py   CLI: serve / setup / analyze / generate
 docs/           project page (GitHub Pages)
 ```
 
-## Roadmap
-
-See [ROADMAP.md](ROADMAP.md) — stock-footage scenes, word-by-word
-karaoke captions, background music, more voices and languages, and
-thumbnail generation are on the list.
+Model backends are modular by design: generation engines plug into
+the pipeline behind a common scene interface, so models can be
+replaced or upgraded as better open-source releases appear.
 
 ## License
 
