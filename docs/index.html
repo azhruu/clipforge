@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClipForge — local, free, unlimited short-video generator</title>
+<meta name="description" content="Upload an inspiration video, paste a script, and ClipForge builds a finished one-minute vertical video on your own computer. Free and unlimited.">
+<style>
+  :root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;
+        --muted:#8b949e;--accent:#a78bfa}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+       background:var(--bg);color:var(--text);line-height:1.6}
+  main{max-width:860px;margin:0 auto;padding:64px 20px 80px}
+  .badge{display:inline-block;background:#21262d;border:1px solid var(--border);
+         border-radius:999px;padding:4px 14px;font-size:13px;color:var(--muted)}
+  h1{font-size:52px;margin:18px 0 8px;letter-spacing:-1px}
+  h1 .grad{background:linear-gradient(90deg,#a78bfa,#38bdf8);
+           -webkit-background-clip:text;background-clip:text;color:transparent}
+  .lede{font-size:20px;color:var(--muted);max-width:640px}
+  .cta{display:flex;gap:12px;flex-wrap:wrap;margin:28px 0 8px}
+  .btn{background:#7c3aed;color:#fff;text-decoration:none;font-weight:600;
+       padding:12px 24px;border-radius:10px}
+  .btn.ghost{background:transparent;border:1px solid var(--border);color:var(--text)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
+        gap:16px;margin:44px 0}
+  .card{background:var(--card);border:1px solid var(--border);
+        border-radius:14px;padding:22px}
+  .card h3{margin:0 0 8px;font-size:17px}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  pre{background:var(--card);border:1px solid var(--border);border-radius:14px;
+      padding:20px;overflow-x:auto;font-size:14px}
+  h2{margin:44px 0 14px}
+  footer{color:var(--muted);font-size:14px;margin-top:56px;
+         border-top:1px solid var(--border);padding-top:20px}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">Runs 100% on your computer · Free · Unlimited</span>
+  <h1>🎬 <span class="grad">ClipForge</span></h1>
+  <p class="lede">Upload an inspiration video to capture its style, paste a
+  script, and ClipForge builds a finished one-minute vertical video —
+  AI voiceover, animated scenes, burned-in captions — ready for YouTube
+  Shorts, TikTok and Reels.</p>
+  <div class="cta">
+    <a class="btn" href="https://github.com/azhruu/clipforge">Get it on GitHub</a>
+    <a class="btn ghost" href="https://github.com/azhruu/clipforge#quick-start">Quick start</a>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h3>🎯 Style from inspiration</h3>
+      <p>Drop in a video you like. ClipForge reads its aspect ratio, scene
+      pacing and colour palette, then styles your video to match.</p></div>
+    <div class="card"><h3>🗣️ Local AI voice</h3>
+      <p>Piper neural voiceover runs fully offline on your machine.
+      No credits, no limits, nothing uploaded anywhere.</p></div>
+    <div class="card"><h3>✍️ Script in, video out</h3>
+      <p>Your script is split into scenes, voiced, captioned and rendered
+      to a 1080×1920 MP4. About 155 words makes a one-minute video.</p></div>
+    <div class="card"><h3>💻 Localhost studio</h3>
+      <p>A clean web UI on your own computer: upload, paste, generate,
+      preview, download. Your videos never leave your PC.</p></div>
+  </div>
+
+  <h2>Quick start</h2>
+  <pre>git clone https://github.com/azhruu/clipforge.git
+cd clipforge
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m clipforge setup   # local voice, once
+.venv/bin/python -m clipforge         # http://localhost:8765</pre>
+
+  <h2>Honest note</h2>
+  <p style="color:var(--muted)">ClipForge is a local production pipeline —
+  script → voice → styled scenes → captions → render. It is not a
+  text-to-video diffusion model like Sora; those need a high-end GPU and
+  produce few-second clips. ClipForge runs on an ordinary computer and
+  produces complete, upload-ready videos, as many as you want.</p>
+
+  <footer>ClipForge by <a href="https://github.com/azhruu">Azhar Ali</a> ·
+  MIT licensed · <a href="https://github.com/azhruu/clipforge">Source on GitHub</a></footer>
+</main>
+</body>
+</html>
