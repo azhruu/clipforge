@@ -6,6 +6,32 @@ original YouTube-ready video — no paid APIs, no subscriptions, no
 per-video charges. Speed depends on local hardware; the software
 imposes no limits.
 
+## Daily improvement track — ditto style matching (top priority)
+
+Goal: the generated video should look and feel like the same *type* of
+video as the inspiration — same caption style, pacing, colours, voice
+character, music and structure — while staying an original production.
+One item per daily slot, in this order, in-browser studio first:
+
+- [x] Aspect ratio, colour palette and scene pacing from inspiration
+- [x] Full script extraction from inspiration audio (Whisper)
+- [x] Light script rewrite so the wording becomes your own
+- [ ] Word-by-word karaoke captions (highlight each spoken word)
+- [ ] Caption style sampling: position, size, colour, outline from frames
+- [ ] Hook card opening (big title text in the first 2 seconds)
+- [ ] Scene transitions matched to reference (fade, slide, zoom punch)
+- [ ] Ken Burns zoom/pan on every scene
+- [ ] Background music with auto-ducking under narration
+- [ ] Voice character matching: estimate pitch/speed, pick closest voice
+- [ ] Sound effects on scene changes and keyword reveals
+- [ ] Progress bar and end-screen follow card
+- [ ] Scene imagery: generated art per keyword instead of plain gradient
+- [ ] Multiple inspiration videos blended into one style profile
+- [ ] Saved style presets (one click reapply)
+- [ ] Thumbnail generator matching the video style
+- [ ] Title, description and hashtag suggestions from the script
+- [ ] Stronger rewrite with a local LLM (full paraphrase, same meaning)
+
 ## Phase 1 — Core pipeline (done)
 - [x] Inspiration analysis: aspect ratio, scene pacing, colour palette
 - [x] Script-to-scenes splitting matched to inspiration pacing
