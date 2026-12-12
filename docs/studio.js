@@ -332,6 +332,100 @@ async function generate() {
   $("genBtn").disabled = false;
 }
 
+// ---------- script extraction (Whisper) ----------
+let transcriber = null;
+async function extractScript(file, onProgress) {
+  if (!transcriber) {
+    onProgress("Loading speech recognition…");
+    const { pipeline } = await import(
+      "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.min.js");
+    transcriber = await pipeline(
+      "automatic-speech-recognition", "onnx-community/whisper-base.en", {
+        dtype: "q8", device: "wasm",
+        progress_callback: (p) => {
+          if (p.status === "progress" && p.total) {
+            onProgress(`Downloading Whisper model… ${Math.round(p.loaded / p.total * 100)}% (one time, then cached)`);
+          }
+        },
+      });
+  }
+  onProgress("Reading audio from video…");
+  const bytes = await file.arrayBuffer();
+  const decodeCtx = new AudioContext();
+  let decoded;
+  try {
+    decoded = await decodeCtx.decodeAudioData(bytes);
+  } catch {
+    throw new Error("Could not read audio from this video. Try an MP4 or WebM file.");
+  } finally { decodeCtx.close(); }
+  const offline = new OfflineAudioContext(
+    1, Math.ceil(decoded.duration * 16000), 16000);
+  const src = offline.createBufferSource();
+  src.buffer = decoded; src.connect(offline.destination); src.start();
+  const audio = (await offline.startRendering()).getChannelData(0);
+
+  onProgress(`Transcribing ${Math.round(decoded.duration)}s of audio…`);
+  const output = await transcriber(audio, {
+    chunk_length_s: 30, stride_length_s: 5,
+  });
+  return (output.text || "").trim();
+}
+
+// ---------- light rewrite ----------
+const SYNONYMS = {
+  amazing: "incredible", awesome: "fantastic", beautiful: "stunning",
+  big: "huge", buy: "get", called: "known as", change: "transform",
+  check: "look at", choose: "pick", complete: "entire", create: "make",
+  discover: "find out", easy: "simple", eat: "consume", end: "finish",
+  every: "each", fact: "truth", fast: "quick", find: "spot",
+  first: "initial", follow: "subscribe", found: "discovered",
+  free: "costless", get: "receive", give: "hand over", good: "great",
+  great: "amazing", happen: "occur", happy: "glad", hard: "tough",
+  help: "assist", hidden: "secret", hold: "keep", huge: "massive",
+  important: "key", inside: "within", interesting: "fascinating",
+  keep: "hold onto", know: "realize", large: "enormous", last: "final",
+  learn: "discover", leave: "exit", little: "tiny", live: "survive",
+  look: "seem", love: "adore", make: "create", many: "countless",
+  maybe: "perhaps", more: "even more", most: "nearly all",
+  never: "not ever", new: "fresh", next: "following", old: "ancient",
+  only: "just", people: "humans", perfect: "flawless", place: "spot",
+  popular: "well-known", possible: "doable", powerful: "mighty",
+  pretty: "quite", quick: "rapid", really: "truly", reason: "cause",
+  remember: "keep in mind", right: "correct", say: "tell",
+  secret: "hidden", see: "notice", show: "reveal", small: "tiny",
+  smart: "clever", start: "begin", still: "even now", stop: "halt",
+  strange: "bizarre", strong: "powerful", take: "grab", tell: "share",
+  thing: "detail", think: "believe", tiny: "minuscule", top: "best",
+  try: "attempt", use: "utilize", very: "extremely", wait: "hold on",
+  want: "wish", watch: "view", weird: "strange", whole: "entire",
+  world: "planet", wrong: "incorrect", young: "youthful",
+};
+const CONTRACTIONS = {
+  "it is": "it's", "that is": "that's", "there is": "there's",
+  "you are": "you're", "they are": "they're", "we are": "we're",
+  "do not": "don't", "does not": "doesn't", "did not": "didn't",
+  "cannot": "can't", "could not": "couldn't", "would not": "wouldn't",
+  "will not": "won't", "you will": "you'll", "it will": "it'll",
+  "what is": "what's", "here is": "here's",
+};
+function rewriteSlightly(text) {
+  let out = text;
+  for (const [long, short] of Object.entries(CONTRACTIONS)) {
+    out = out.replace(new RegExp(`\\b${long}\\b`, "gi"),
+      (m) => m[0] === m[0].toUpperCase()
+        ? short[0].toUpperCase() + short.slice(1) : short);
+  }
+  out = out.replace(/[A-Za-z]+/g, (word) => {
+    const lower = word.toLowerCase();
+    const synonym = SYNONYMS[lower];
+    if (!synonym || Math.random() > 0.65) return word;
+    return word[0] === word[0].toUpperCase()
+      ? synonym[0].toUpperCase() + synonym.slice(1) : synonym;
+  });
+  out = out.replace(/\b(actually|basically|literally)\s+/gi, "");
+  return out.replace(/\s+/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
+}
+
 // ---------- wiring ----------
 $("analyzeBtn").addEventListener("click", async () => {
   const file = $("inspo").files[0];
@@ -358,3 +452,37 @@ $("script").addEventListener("input", (e) => {
     `${words} words · about ${Math.round(words / 2.6)} seconds of narration`;
 });
 $("genBtn").addEventListener("click", generate);
+$("extractBtn").addEventListener("click", async () => {
+  const file = $("inspo").files[0];
+  if (!file) { $("styleStatus").textContent = "Pick a video first."; return; }
+  $("extractBtn").disabled = true;
+  try {
+    const text = await extractScript(file,
+      (msg) => { $("styleStatus").textContent = msg; });
+    if (!text) throw new Error("No speech found in this video.");
+    $("script").value = text;
+    $("script").dispatchEvent(new Event("input"));
+    $("styleStatus").textContent = "Script extracted — edit or rewrite it below.";
+    $("script").scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (e) {
+    $("styleStatus").textContent = "Error: " + (e.message || e);
+  }
+  $("extractBtn").disabled = false;
+});
+let scriptBeforeRewrite = null;
+$("rewriteBtn").addEventListener("click", () => {
+  const current = $("script").value.trim();
+  if (!current) { $("status").textContent = "Nothing to rewrite yet."; return; }
+  scriptBeforeRewrite = current;
+  $("script").value = rewriteSlightly(current);
+  $("script").dispatchEvent(new Event("input"));
+  $("undoBtn").hidden = false;
+});
+$("undoBtn").addEventListener("click", () => {
+  if (scriptBeforeRewrite !== null) {
+    $("script").value = scriptBeforeRewrite;
+    $("script").dispatchEvent(new Event("input"));
+    scriptBeforeRewrite = null;
+    $("undoBtn").hidden = true;
+  }
+});

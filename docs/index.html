@@ -69,6 +69,7 @@
     <h2>1 · Inspiration video (optional)</h2>
     <input type="file" id="inspo" accept="video/*">
     <button class="ghost" id="analyzeBtn">Analyse style</button>
+    <button class="ghost" id="extractBtn">🎙 Extract script from video</button>
     <span id="styleStatus"></span>
     <div class="chips" id="styleChips"></div>
   </section>
@@ -76,8 +77,13 @@
   <section>
     <h2>2 · Script</h2>
     <input id="title" placeholder="Video title" value="My Short">
-    <textarea id="script" placeholder="Paste your script here. Around 155 words makes a one-minute video."></textarea>
+    <textarea id="script" placeholder="Paste your script here — or extract it from the inspiration video above. Around 155 words makes a one-minute video."></textarea>
     <p id="wordCount"></p>
+    <p style="margin:0 0 12px">
+      <button class="ghost" id="rewriteBtn">✏️ Rewrite slightly</button>
+      <button class="ghost" id="undoBtn" hidden>↩ Undo rewrite</button>
+      <span style="color:var(--muted);font-size:14px">Make the extracted script your own before generating.</span>
+    </p>
     <div class="row">
       <select id="voice">
         <option value="af_heart">Voice: Heart (female, US)</option>
