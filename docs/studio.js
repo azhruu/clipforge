@@ -456,6 +456,7 @@ $("extractBtn").addEventListener("click", async () => {
   const file = $("inspo").files[0];
   if (!file) { $("styleStatus").textContent = "Pick a video first."; return; }
   $("extractBtn").disabled = true;
+  $("styleStatus").textContent = "Starting extraction…";
   try {
     const text = await extractScript(file,
       (msg) => { $("styleStatus").textContent = msg; });
