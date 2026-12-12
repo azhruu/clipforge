@@ -16,6 +16,8 @@ imposes no limits.
 - [x] Localhost web UI: upload inspo, paste script, generate, download
 - [x] CLI: serve / setup / analyze / generate
 - [x] Project page on GitHub Pages
+- [x] Generate on GitHub: Actions workflow renders the MP4, no install
+- [ ] In-browser studio on the project page (canvas + WASM voice)
 
 ## Phase 2 — Local AI generation models
 - [ ] Research report: Wan 2.x vs LTX-Video vs HunyuanVideo vs CogVideoX

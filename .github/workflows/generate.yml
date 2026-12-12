@@ -1,0 +1,74 @@
+name: Generate video
+
+# Generate a video entirely on GitHub: Actions tab -> Generate video ->
+# Run workflow -> paste title and script. The finished MP4 is attached
+# to the run as a downloadable artifact. No local install needed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      title:
+        description: "Video title"
+        required: true
+        default: "My Short"
+      script:
+        description: "Narration script (about 155 words = one minute)"
+        required: true
+      voice:
+        description: "Voice"
+        required: true
+        default: "piper"
+        type: choice
+        options:
+          - piper
+          - edge
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Install ClipForge
+        run: pip install -r requirements.txt
+
+      - name: Cache local voice
+        uses: actions/cache@v4
+        with:
+          path: voices
+          key: piper-voice-en_US-lessac-medium
+
+      - name: Download local voice
+        run: python -m clipforge setup
+
+      - name: Generate video
+        env:
+          VIDEO_TITLE: ${{ inputs.title }}
+          VIDEO_SCRIPT: ${{ inputs.script }}
+          VIDEO_VOICE: ${{ inputs.voice }}
+        run: |
+          printf '%s' "$VIDEO_SCRIPT" > script.txt
+          python -m clipforge generate \
+            --script-file script.txt \
+            --title "$VIDEO_TITLE" \
+            --voice "$VIDEO_VOICE"
+
+      - name: Upload finished video
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipforge-video
+          path: output/*.mp4
+          retention-days: 30

@@ -80,7 +80,18 @@ script with a local LLM, karaoke captions with Whisper, music and
 sound effects, full dashboard with model management and hardware
 monitoring, batch generation.
 
-## Quick start
+## Generate on GitHub (no install)
+
+Videos can be generated entirely on GitHub — no localhost, nothing to
+install:
+
+1. Open the [Generate video workflow](https://github.com/azhruu/clipforge/actions/workflows/generate.yml)
+2. Click **Run workflow**, enter a title and your script
+   (~155 words ≈ one minute), pick a voice
+3. When the run finishes, download the finished MP4 from the run's
+   **Artifacts** section
+
+## Run it locally (optional)
 
 Requires Python 3.10+ and [ffmpeg](https://ffmpeg.org/download.html).
 
