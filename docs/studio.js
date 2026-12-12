@@ -338,7 +338,7 @@ async function extractScript(file, onProgress) {
   if (!transcriber) {
     onProgress("Loading speech recognition…");
     const { pipeline } = await import(
-      "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.min.js");
+      "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm");
     transcriber = await pipeline(
       "automatic-speech-recognition", "onnx-community/whisper-base.en", {
         dtype: "q8", device: "wasm",
