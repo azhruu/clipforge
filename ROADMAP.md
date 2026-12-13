@@ -16,7 +16,7 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] Aspect ratio, colour palette and scene pacing from inspiration
 - [x] Full script extraction from inspiration audio (Whisper)
 - [x] Light script rewrite so the wording becomes your own
-- [ ] Word-by-word karaoke captions (highlight each spoken word)
+- [x] Word-by-word karaoke captions (highlight each spoken word)
 - [ ] Caption style sampling: position, size, colour, outline from frames
 - [ ] Hook card opening (big title text in the first 2 seconds)
 - [ ] Scene transitions matched to reference (fade, slide, zoom punch)

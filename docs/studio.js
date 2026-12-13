@@ -129,6 +129,28 @@ async function loadVoice(onProgress) {
   throw lastError;
 }
 
+// ---------- karaoke captions ----------
+// Word timings are estimated from the voice track's real duration:
+// each word gets time in proportion to its length, with a small extra
+// pause after sentence punctuation, so the highlight tracks the voice.
+function karaokeTimings(words, voiceDuration) {
+  const weights = words.map(w =>
+    Math.max(2, w.replace(/[^A-Za-z0-9]/g, "").length) +
+    (/[.!?]$/.test(w) ? 3 : /[,;:]$/.test(w) ? 1.5 : 0));
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  let acc = 0;
+  return weights.map(w => {
+    const start = acc / total * voiceDuration;
+    acc += w;
+    return { start, end: acc / total * voiceDuration };
+  });
+}
+function activeWordAt(timings, t) {
+  if (!timings.length) return -1;
+  if (t >= timings[timings.length - 1].end) return timings.length - 1;
+  return timings.findIndex(w => t >= w.start && t < w.end);
+}
+
 // ---------- scene drawing ----------
 function hexRgb(hex) {
   const h = hex.replace("#", "");
@@ -208,22 +230,54 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration) {
   ctx.roundRect((W - ruleW) / 2, y + 6, ruleW, 12, 6); ctx.fill();
   ctx.restore();
 
-  // Caption card
+  // Karaoke caption card: each word lights up as it is spoken.
+  // sceneDuration includes the silent gap after the voice track.
   ctx.save();
   ctx.globalAlpha = Math.min(1, Math.max(0, (t - 0.15) / 0.3));
   const capSize = W * 0.052;
   ctx.font = `700 ${capSize}px system-ui, sans-serif`;
-  const capLines = wrapText(ctx, scene, W * 0.80).slice(0, 3);
+  const words = scene.split(/\s+/).filter(Boolean);
+  const voiceDuration = Math.max(0.1, sceneDuration - 0.4);
+  const active = activeWordAt(karaokeTimings(words, voiceDuration), t);
+  const spaceW = ctx.measureText(" ").width;
+  const capLines = [];
+  let line = [], lineW = 0;
+  words.forEach((word, i) => {
+    const w = ctx.measureText(word).width;
+    if (line.length && lineW + spaceW + w > W * 0.80) {
+      capLines.push({ words: line, width: lineW }); line = []; lineW = 0;
+    }
+    lineW += (line.length ? spaceW : 0) + w;
+    line.push({ word, index: i, width: w });
+  });
+  if (line.length) capLines.push({ words: line, width: lineW });
+  const shown = capLines.slice(0, 3);
   const capLineH = capSize * 1.25, pad = 34;
-  const boxH = capLines.length * capLineH + pad * 2;
+  const boxH = shown.length * capLineH + pad * 2;
   const boxW = Math.min(W - 80,
-    Math.max(...capLines.map(l => ctx.measureText(l).width)) + pad * 2);
+    Math.max(...shown.map(l => l.width)) + pad * 2);
   const boxX = (W - boxW) / 2, boxY = H - boxH - H * 0.10;
   ctx.fillStyle = "rgba(0,0,0,0.59)";
   ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 28); ctx.fill();
-  ctx.fillStyle = "#ffffff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  capLines.forEach((line, i) =>
-    ctx.fillText(line, W / 2, boxY + pad + capLineH * (i + 0.5)));
+  ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  shown.forEach((capLine, li) => {
+    let x = W / 2 - capLine.width / 2;
+    const y = boxY + pad + capLineH * (li + 0.5);
+    for (const { word, index, width } of capLine.words) {
+      if (index === active) {
+        ctx.fillStyle = palette[index % palette.length];
+        ctx.beginPath();
+        ctx.roundRect(x - 10, y - capSize * 0.62, width + 20, capSize * 1.24, 14);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+      } else {
+        ctx.fillStyle = index < active
+          ? "#ffffff" : "rgba(255,255,255,0.55)";
+      }
+      ctx.fillText(word, x, y);
+      x += width + spaceW;
+    }
+  });
   ctx.restore();
 
   // Progress dots
