@@ -11,7 +11,12 @@ const STOPWORDS = new Set(("about after again because before being below " +
   "them then there these they this those through under until very what when " +
   "where which while will with without would your").split(" "));
 
-let style = { aspect: "9:16", palette: DEFAULT_PALETTE, avgScene: 4.0 };
+const DEFAULT_CAPTION = {
+  y: 0.82, sizeFrac: 0.052, color: "#ffffff", outlineColor: "#000000",
+  outlineFrac: 0.08, boxed: true, highlight: null, sampled: false,
+};
+let style = { aspect: "9:16", palette: DEFAULT_PALETTE, avgScene: 4.0,
+              caption: DEFAULT_CAPTION };
 let tts = null;
 
 // ---------- script helpers ----------
@@ -40,6 +45,139 @@ function keyword(text) {
   const picked = [...content].sort((a, b) => b.length - a.length).slice(0, 2);
   picked.sort((a, b) => words.indexOf(a) - words.indexOf(b));
   return (picked.length ? picked.join(" ") : (words[0] || "Watch")).toUpperCase();
+}
+
+
+// ---------- caption style sampling ----------
+// Captions are usually bright text on a dark outline/box (or the
+// reverse), so text rows show many bright<->dark pixel adjacencies
+// that ordinary scenery rarely packs into one horizontal band.
+// Sampling that band across several frames estimates where the
+// captions sit, how big they are, the text and outline colours,
+// whether they sit on a solid box, and any saturated highlight
+// colour (the karaoke word). Returns null when no band stands out,
+// so the caller keeps the default style instead of guessing.
+function captionStyleFromFrames(frames) {
+  const usable = (frames || []).filter(f => f && f.width > 8 && f.height > 8);
+  if (!usable.length) return null;
+  const H = usable[0].height, W = usable[0].width;
+  const lumOf = (data, i) =>
+    0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+  const rowEdges = new Float64Array(H);
+  for (const frame of usable) {
+    const { width: w, height: h, data } = frame;
+    for (let y = 0; y < h; y++) {
+      let edges = 0;
+      for (let x = 0; x < w - 1; x++) {
+        const a = lumOf(data, (y * w + x) * 4);
+        const b = lumOf(data, (y * w + x + 1) * 4);
+        if ((a > 170 && b < 90) || (a < 90 && b > 170)) edges++;
+      }
+      rowEdges[Math.min(H - 1, Math.round(y * H / h))] += edges / w;
+    }
+  }
+  for (let y = 0; y < H; y++) rowEdges[y] /= usable.length;
+  // Smooth over ~2% of the height so one text line reads as one band.
+  const win = Math.max(1, Math.round(H * 0.02));
+  const smooth = new Float64Array(H);
+  for (let y = 0; y < H; y++) {
+    let sum = 0, n = 0;
+    for (let k = y - win; k <= y + win; k++) {
+      if (k >= 0 && k < H) { sum += rowEdges[k]; n++; }
+    }
+    smooth[y] = sum / n;
+  }
+  let peak = 0, peakY = -1;
+  for (let y = 0; y < H; y++) if (smooth[y] > peak) { peak = smooth[y]; peakY = y; }
+  if (peakY < 0 || peak < 0.015) return null;  // no caption-like band
+  let top = peakY, bottom = peakY;
+  while (top > 0 && smooth[top - 1] >= peak * 0.35) top--;
+  while (bottom < H - 1 && smooth[bottom + 1] >= peak * 0.35) bottom++;
+  const bandH = Math.max(1, bottom - top + 1);
+
+  // Colours inside the band (central columns, where captions sit).
+  const bright = new Map(), dark = new Map(), saturated = new Map();
+  let brightN = 0, darkN = 0, bandN = 0;
+  const bucket = (map, r, g, b) => {
+    const key = [r, g, b].map(v => Math.round(v / 24) * 24).join(",");
+    map.set(key, (map.get(key) || 0) + 1);
+  };
+  for (const frame of usable) {
+    const { width: w, height: h, data } = frame;
+    const y0 = Math.floor(top * h / H), y1 = Math.ceil((bottom + 1) * h / H);
+    for (let y = y0; y < Math.min(h, y1); y++) {
+      for (let x = Math.floor(w * 0.08); x < w * 0.92; x++) {
+        const i = (y * w + x) * 4;
+        const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+        const lum = lumOf(data, i);
+        bandN++;
+        if (lum > 170) { brightN++; bucket(bright, r, g, b); }
+        else if (lum < 90) { darkN++; bucket(dark, r, g, b); }
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 90 && lum >= 50 && lum <= 230) {
+          bucket(saturated, r, g, b);
+        }
+      }
+    }
+  }
+  if (!bandN || (!brightN && !darkN)) return null;
+  const topColor = (map, fallback) => {
+    if (!map.size) return fallback;
+    const key = [...map.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    return "#" + key.split(",").map(v =>
+      Math.min(255, Number(v)).toString(16).padStart(2, "0")).join("");
+  };
+  // The box/outline touches the surrounding scenery; the text is
+  // enclosed by it. So the category whose pixels rarely neighbour
+  // a mid-tone pixel is the text (minority count breaks ties).
+  let brightTouch = 0, darkTouch = 0;
+  for (const frame of usable) {
+    const { width: w, height: h, data } = frame;
+    const y0 = Math.floor(top * h / H), y1 = Math.ceil((bottom + 1) * h / H);
+    for (let y = y0; y < Math.min(h, y1); y++) {
+      for (let x = Math.floor(w * 0.08); x < w * 0.92; x++) {
+        const lum = lumOf(data, (y * w + x) * 4);
+        if (lum > 90 && lum < 170) continue;
+        const touches = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) return false;
+          const nl = lumOf(data, (ny * w + nx) * 4);
+          return nl > 90 && nl < 170;
+        });
+        if (!touches) continue;
+        if (lum >= 170) brightTouch++; else darkTouch++;
+      }
+    }
+  }
+  const brightRatio = brightN ? brightTouch / brightN : 1;
+  const darkRatio = darkN ? darkTouch / darkN : 1;
+  const lightText = Math.abs(brightRatio - darkRatio) > 0.02
+    ? brightRatio < darkRatio : brightN <= darkN;
+  const color = lightText ? topColor(bright, "#ffffff") : topColor(dark, "#111111");
+  const outlineColor = lightText ? topColor(dark, "#000000") : topColor(bright, "#ffffff");
+  const majorityShare = Math.max(brightN, darkN) / bandN;
+  const boxed = majorityShare > 0.45;
+  // Outline weight from how much of the band the outline side fills
+  // relative to the text: a heavy halo means a thicker stroke.
+  const minority = Math.min(brightN, darkN) || 1;
+  const outlineFrac = boxed ? 0.08
+    : Math.min(0.28, Math.max(0.08, Math.max(brightN, darkN) / minority * 0.05));
+  // Band height covers roughly two caption lines in most references.
+  const textH = Math.max(4, bandH - 2 * win);
+  const sizeFrac = Math.min(0.085, Math.max(0.034,
+    (textH / H) * (H / W) / 2.2));
+  let highlight = null;
+  if (saturated.size) {
+    const [key, count] = [...saturated.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (count / bandN > 0.015) {
+      highlight = "#" + key.split(",").map(v =>
+        Math.min(255, Number(v)).toString(16).padStart(2, "0")).join("");
+    }
+  }
+  return {
+    y: Math.min(0.92, Math.max(0.12, (top + bottom) / 2 / H)),
+    sizeFrac, color, outlineColor, outlineFrac, boxed, highlight,
+    sampled: true,
+  };
 }
 
 // ---------- inspiration analysis ----------
@@ -80,6 +218,21 @@ async function analyzeInspo(file) {
   }).slice(0, 5).map(([k]) =>
     "#" + k.split(",").map(v => Number(v).toString(16).padStart(2, "0")).join(""));
 
+  // Caption style from larger frames spread across the video.
+  const capCanvas = document.createElement("canvas");
+  capCanvas.width = 192;
+  capCanvas.height = Math.max(72,
+    Math.round(192 * video.videoHeight / video.videoWidth));
+  const capCtx = capCanvas.getContext("2d", { willReadFrequently: true });
+  const capFrames = [];
+  for (let i = 0; i < 8; i++) {
+    await seek(duration * (0.08 + 0.84 * i / 7));
+    capCtx.drawImage(video, 0, 0, capCanvas.width, capCanvas.height);
+    const img = capCtx.getImageData(0, 0, capCanvas.width, capCanvas.height);
+    capFrames.push({ width: img.width, height: img.height, data: img.data });
+  }
+  const caption = captionStyleFromFrames(capFrames) || DEFAULT_CAPTION;
+
   // Scene pacing from frame differences.
   let cuts = 0, prev = null;
   const steps = Math.min(120, Math.max(10, Math.floor(duration * 2)));
@@ -100,6 +253,7 @@ async function analyzeInspo(file) {
     aspect, duration: Math.round(duration * 10) / 10, cuts,
     avgScene: Math.min(7, Math.max(2.5, avgScene)),
     palette: ranked.length ? ranked : DEFAULT_PALETTE,
+    caption,
   };
 }
 
@@ -234,7 +388,8 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration) {
   // sceneDuration includes the silent gap after the voice track.
   ctx.save();
   ctx.globalAlpha = Math.min(1, Math.max(0, (t - 0.15) / 0.3));
-  const capSize = W * 0.052;
+  const cap = style.caption || DEFAULT_CAPTION;
+  const capSize = W * cap.sizeFrac;
   ctx.font = `700 ${capSize}px system-ui, sans-serif`;
   const words = scene.split(/\s+/).filter(Boolean);
   const voiceDuration = Math.max(0.1, sceneDuration - 0.4);
@@ -256,23 +411,40 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration) {
   const boxH = shown.length * capLineH + pad * 2;
   const boxW = Math.min(W - 80,
     Math.max(...shown.map(l => l.width)) + pad * 2);
-  const boxX = (W - boxW) / 2, boxY = H - boxH - H * 0.10;
-  ctx.fillStyle = "rgba(0,0,0,0.59)";
-  ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 28); ctx.fill();
+  const boxX = (W - boxW) / 2;
+  const boxY = Math.min(H - boxH - 24,
+    Math.max(24, cap.y * H - boxH / 2));
+  if (cap.boxed) {
+    const [or_, og, ob] = hexRgb(cap.outlineColor);
+    const lum = 0.2126 * or_ + 0.7152 * og + 0.0722 * ob;
+    ctx.fillStyle = `rgba(${or_},${og},${ob},${lum > 170 ? 0.88 : 0.59})`;
+    ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 28); ctx.fill();
+  }
   ctx.textAlign = "left"; ctx.textBaseline = "middle";
   shown.forEach((capLine, li) => {
     let x = W / 2 - capLine.width / 2;
     const y = boxY + pad + capLineH * (li + 0.5);
     for (const { word, index, width } of capLine.words) {
+      const highlight = cap.highlight || palette[index % palette.length];
       if (index === active) {
-        ctx.fillStyle = palette[index % palette.length];
+        ctx.fillStyle = highlight;
         ctx.beginPath();
         ctx.roundRect(x - 10, y - capSize * 0.62, width + 20, capSize * 1.24, 14);
         ctx.fill();
-        ctx.fillStyle = "#ffffff";
+        const [hr, hg, hb] = hexRgb(highlight);
+        ctx.fillStyle = (0.2126 * hr + 0.7152 * hg + 0.0722 * hb) > 170
+          ? "#111111" : "#ffffff";
+      } else if (index < active) {
+        ctx.fillStyle = cap.color;
       } else {
-        ctx.fillStyle = index < active
-          ? "#ffffff" : "rgba(255,255,255,0.55)";
+        const [cr, cg, cb] = hexRgb(cap.color);
+        ctx.fillStyle = `rgba(${cr},${cg},${cb},0.55)`;
+      }
+      if (!cap.boxed && index !== active) {
+        ctx.strokeStyle = cap.outlineColor;
+        ctx.lineWidth = Math.max(2, capSize * cap.outlineFrac);
+        ctx.lineJoin = "round";
+        ctx.strokeText(word, x, y);
       }
       ctx.fillText(word, x, y);
       x += width + spaceW;
@@ -492,6 +664,11 @@ $("analyzeBtn").addEventListener("click", async () => {
     $("styleChips").innerHTML =
       [`Aspect ${style.aspect}`, `${style.duration}s`, `${style.cuts} cuts`,
        `~${style.avgScene.toFixed(1)}s per scene`,
+       style.caption.sampled
+         ? `Captions ~${Math.round(style.caption.y * 100)}% down · ` +
+           `${style.caption.color} on ${style.caption.outlineColor}` +
+           (style.caption.boxed ? " (boxed)" : " (outlined)")
+         : "Captions: default style (none detected)",
        ...style.palette.map(c =>
          `<span class="swatch" style="background:${c}"></span>${c}`)]
       .map(t => `<span class="chip">${t}</span>`).join("");

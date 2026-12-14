@@ -68,6 +68,7 @@ third-party usage quotas.** Generation speed depends on your hardware
 Working today (v0.1):
 
 - ✅ Inspiration analysis: aspect ratio, scene pacing, colour palette
+- ✅ Caption style sampling in the browser studio: caption position, size, text/outline colours, boxed vs outlined, and highlight colour read from inspiration frames (falls back to the default style when no captions are detected)
 - ✅ Script → scene breakdown matched to reference pacing
 - ✅ Local Piper voiceover (offline) + optional Edge voices
 - ✅ Styled animated scenes with keyword typography and slow pan
