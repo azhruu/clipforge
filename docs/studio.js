@@ -305,6 +305,110 @@ function activeWordAt(timings, t) {
   return timings.findIndex(w => t >= w.start && t < w.end);
 }
 
+// ---------- hook card ----------
+// The opening card: big title text over the first scene for the
+// first couple of seconds, while the narration and karaoke captions
+// already run underneath, then it fades out and the scene keyword
+// takes its place. Text comes from the hook field when given, else
+// the video title, else the script's opening line shortened to a
+// punchy phrase. It is always the creator's own wording.
+const HOOK_SECONDS = 2.0;
+function deriveHook(script, hookText, title) {
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  const shorten = (text, maxWords, maxChars) => {
+    let out = text.split(/\s+/).slice(0, maxWords).join(" ");
+    if (out.length > maxChars) {
+      out = out.slice(0, maxChars).replace(/\s+\S*$/, "").trim();
+    }
+    return out.replace(/[.,;:]+$/, "");
+  };
+  const explicit = clean(hookText);
+  if (explicit) return shorten(explicit, 10, 64);
+  const named = clean(title);
+  if (named && !/^(my short|clipforge video)$/i.test(named)) {
+    return shorten(named, 10, 64);
+  }
+  const opening = clean(script).split(/(?<=[.!?])\s+/)[0] || "";
+  if (opening) {
+    const clause = opening.split(/[,;:—–-]/)[0].trim();
+    if (clause.split(/\s+/).length >= 3 && clause.length <= 64) {
+      return shorten(clause, 9, 64);
+    }
+    return shorten(opening, 8, 56);
+  }
+  return "Watch this";
+}
+// Pure timing for the card: scale/fade in, hold, fade out at the end.
+function hookCardState(t, duration = HOOK_SECONDS) {
+  if (!(duration > 0) || t < 0 || t >= duration) {
+    return { visible: false, alpha: 0, scale: 1 };
+  }
+  const fadeIn = Math.min(1, t / 0.35);
+  const fadeOut = t > duration - 0.4
+    ? Math.max(0, (duration - t) / 0.4) : 1;
+  const eased = 1 - Math.pow(1 - fadeIn, 3);
+  return {
+    visible: true,
+    alpha: Math.min(fadeIn, fadeOut),
+    scale: 0.92 + 0.08 * eased + 0.03 * (1 - fadeOut),
+  };
+}
+function drawHookCard(ctx, W, H, text, t, duration) {
+  const state = hookCardState(t, duration);
+  if (!state.visible || !text) return;
+  const palette = style.palette;
+  const cap = style.caption || DEFAULT_CAPTION;
+  const accent = cap.highlight || palette[0];
+  const centreY = H * 0.36;
+  ctx.save();
+  ctx.globalAlpha = state.alpha;
+  ctx.translate(W / 2, centreY);
+  ctx.scale(state.scale, state.scale);
+  ctx.translate(-W / 2, -centreY);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let size = W * 0.115;
+  let lines = [];
+  for (;;) {
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    lines = wrapText(ctx, text, W * 0.82);
+    if ((lines.length <= 3 && lines.length * size * 1.16 <= H * 0.40) ||
+        size <= W * 0.045) break;
+    size *= 0.9;
+  }
+  const lineH = size * 1.16;
+  const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const padX = W * 0.055, padY = size * 0.55;
+  const boxW = Math.min(W - 64, textW + padX * 2);
+  const boxH = lines.length * lineH + padY * 2 + size * 0.35;
+  const boxX = (W - boxW) / 2, boxY = centreY - boxH / 2;
+  if (cap.boxed) {
+    const [r, g, b] = hexRgb(cap.outlineColor);
+    ctx.fillStyle = `rgba(${r},${g},${b},0.85)`;
+  } else {
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+  }
+  ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 32); ctx.fill();
+  // Accent rule in the sampled highlight / palette colour.
+  ctx.fillStyle = accent;
+  const ruleW = W * 0.22;
+  ctx.beginPath();
+  ctx.roundRect((W - ruleW) / 2, boxY + padY * 0.55, ruleW, 12, 6);
+  ctx.fill();
+  let y = centreY - (lines.length * lineH) / 2 + lineH / 2 + size * 0.16;
+  for (const line of lines) {
+    if (!cap.boxed) {
+      ctx.strokeStyle = cap.outlineColor;
+      ctx.lineWidth = Math.max(3, size * cap.outlineFrac);
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, W / 2, y);
+    }
+    ctx.fillStyle = cap.color;
+    ctx.fillText(line, W / 2, y);
+    y += lineH;
+  }
+  ctx.restore();
+}
+
 // ---------- scene drawing ----------
 function hexRgb(hex) {
   const h = hex.replace("#", "");
@@ -331,7 +435,8 @@ function wrapText(ctx, text, maxWidth) {
   return lines;
 }
 
-function drawScene(ctx, W, H, scene, index, total, t, sceneDuration) {
+function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
+                   hookText = null, hookDuration = HOOK_SECONDS) {
   const palette = style.palette;
   const c1 = scaled(palette[index % palette.length], 0.55);
   const c2 = scaled(palette[(index + 1) % palette.length], 0.30);
@@ -355,8 +460,10 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration) {
   }
   ctx.restore();
 
-  // Keyword
-  const fade = Math.min(1, t / 0.35);
+  // Keyword (held back while the hook card is up, then fades in)
+  const fade = hookText && index === 0
+    ? Math.min(1, Math.max(0, (t - hookDuration) / 0.3))
+    : Math.min(1, t / 0.35);
   ctx.save();
   ctx.globalAlpha = fade;
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -383,6 +490,9 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration) {
   ctx.beginPath();
   ctx.roundRect((W - ruleW) / 2, y + 6, ruleW, 12, 6); ctx.fill();
   ctx.restore();
+
+  // Hook card over the opening seconds of the first scene.
+  if (index === 0 && hookText) drawHookCard(ctx, W, H, hookText, t, hookDuration);
 
   // Karaoke caption card: each word lights up as it is spoken.
   // sceneDuration includes the silent gap after the voice track.
@@ -495,6 +605,8 @@ async function generate() {
 
     const gap = 0.4;
     const durations = buffers.map(b => b.duration + gap);
+    const hookText = deriveHook(script, $("hook").value, title);
+    const hookDuration = Math.min(HOOK_SECONDS, durations[0] || HOOK_SECONDS);
     const totalDuration = durations.reduce((a, b) => a + b, 0);
 
     const stream = canvas.captureStream(30);
@@ -531,7 +643,8 @@ async function generate() {
           acc += durations[index]; index++;
         }
         drawScene(ctx, W, H, scenes[index], index, scenes.length,
-                  Math.max(0, elapsed - acc), durations[index]);
+                  Math.max(0, elapsed - acc), durations[index],
+                  hookText, hookDuration);
         requestAnimationFrame(tick);
       };
       tick();
