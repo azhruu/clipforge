@@ -19,7 +19,7 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] Word-by-word karaoke captions (highlight each spoken word)
 - [x] Caption style sampling: position, size, colour, outline from frames
 - [x] Hook card opening (big title text in the first 2 seconds)
-- [ ] Scene transitions matched to reference (fade, slide, zoom punch)
+- [x] Scene transitions matched to reference (fade, slide, zoom punch)
 - [ ] Ken Burns zoom/pan on every scene
 - [ ] Background music with auto-ducking under narration
 - [ ] Voice character matching: estimate pitch/speed, pick closest voice

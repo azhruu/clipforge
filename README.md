@@ -70,6 +70,7 @@ Working today (v0.1):
 - ✅ Inspiration analysis: aspect ratio, scene pacing, colour palette
 - ✅ Caption style sampling in the browser studio: caption position, size, text/outline colours, boxed vs outlined, and highlight colour read from inspiration frames (falls back to the default style when no captions are detected)
 - ✅ Hook card opening in the browser studio: big title text over the first 2 seconds (your hook text, title, or opening line), styled with the sampled caption colours, fading into the first scene
+- ✅ Scene transitions matched to the inspiration in the browser studio: its cuts are re-sampled finely and classified as fade, slide, zoom punch or hard cut, and the majority style (with its duration) is used between generated scenes
 - ✅ Script → scene breakdown matched to reference pacing
 - ✅ Local Piper voiceover (offline) + optional Edge voices
 - ✅ Styled animated scenes with keyword typography and slow pan

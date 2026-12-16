@@ -16,7 +16,9 @@ const DEFAULT_CAPTION = {
   outlineFrac: 0.08, boxed: true, highlight: null, sampled: false,
 };
 let style = { aspect: "9:16", palette: DEFAULT_PALETTE, avgScene: 4.0,
-              caption: DEFAULT_CAPTION };
+              caption: DEFAULT_CAPTION,
+              transition: { type: "fade", duration: 0.35, direction: 1,
+                            sampled: false } };
 let tts = null;
 
 // ---------- script helpers ----------
@@ -180,6 +182,166 @@ function captionStyleFromFrames(frames) {
   };
 }
 
+// ---------- scene transitions ----------
+// How the inspiration moves between scenes, sampled at its cuts:
+// each cut is re-sampled in a short window and the in-between
+// frames are matched against three models -- a blend of the two
+// scenes (fade), the two scenes side by side mid-push (slide), or
+// one scene scaled about the centre (zoom punch). A cut with no
+// in-between frames is a hard cut. The majority type across the
+// sampled cuts (and its median duration) is then used between the
+// generated scenes; with no usable cut the default fade applies
+// instead of guessing.
+const DEFAULT_TRANSITION = { type: "fade", duration: 0.35, direction: 1,
+                             sampled: false };
+
+function grayFrame(frame) {
+  const { width, height, data } = frame;
+  const gray = new Uint8ClampedArray(width * height);
+  for (let i = 0; i < gray.length; i++) {
+    const p = i * 4;
+    gray[i] = 0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2];
+  }
+  return { width, height, gray };
+}
+
+function meanAbsDiff(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.gray.length; i++) sum += Math.abs(a.gray[i] - b.gray[i]);
+  return sum / a.gray.length;
+}
+
+// Mean error if mid were alpha*a + (1-alpha)*b, alpha fitted.
+function blendResidual(mid, a, b) {
+  let num = 0, den = 0;
+  for (let i = 0; i < mid.gray.length; i++) {
+    const d = a.gray[i] - b.gray[i];
+    num += (mid.gray[i] - b.gray[i]) * d;
+    den += d * d;
+  }
+  const alpha = den ? Math.min(1, Math.max(0, num / den)) : 0.5;
+  let sum = 0;
+  for (let i = 0; i < mid.gray.length; i++)
+    sum += Math.abs(mid.gray[i] - (alpha * a.gray[i] + (1 - alpha) * b.gray[i]));
+  return sum / mid.gray.length;
+}
+
+// Mean error if mid were a (entering from the right) pushing b out
+// to the left, or the mirror image when direction is -1: the
+// entering scene occupies k columns on its side, the leaving
+// scene the rest, both shifted by the same amount.
+function slideResidual(mid, leaving, entering, k, direction) {
+  const { width: W, height: H } = mid;
+  let sum = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const fromEntering = direction > 0 ? x >= W - k : x < k;
+      const srcX = direction > 0
+        ? (fromEntering ? x - (W - k) : x + k)
+        : (fromEntering ? x + (W - k) : x - k);
+      const src = fromEntering ? entering : leaving;
+      sum += Math.abs(mid.gray[y * W + x] - src.gray[y * W + srcX]);
+    }
+  }
+  return sum / mid.gray.length;
+}
+
+// Mean error if mid were src scaled about the centre by s (>1
+// zooms in, <1 zooms out); only in-bounds samples count.
+function scaleResidual(mid, src, s) {
+  const { width: W, height: H } = mid;
+  let sum = 0, n = 0;
+  for (let y = 0; y < H; y++) {
+    const sy = Math.round(H / 2 + (y - H / 2) / s);
+    if (sy < 0 || sy >= H) continue;
+    for (let x = 0; x < W; x++) {
+      const sx = Math.round(W / 2 + (x - W / 2) / s);
+      if (sx < 0 || sx >= W) continue;
+      sum += Math.abs(mid.gray[y * W + x] - src.gray[sy * W + sx]);
+      n++;
+    }
+  }
+  return n ? sum / n : Infinity;
+}
+
+// Classify one sampled cut: frames run from the last stable frame
+// of the old scene to the first stable frame of the new one,
+// interval seconds apart. Returns null when the window holds no
+// real scene change.
+function classifyTransitionWindow(frames, interval) {
+  const usable = (frames || []).filter(f => f && f.width > 8 && f.height > 8);
+  if (usable.length < 2) return null;
+  const grays = usable.map(grayFrame);
+  const a = grays[0], b = grays[grays.length - 1];
+  const sceneDiff = meanAbsDiff(a, b);
+  if (sceneDiff < 12) return null;
+  const mids = grays.slice(1, -1).filter(g =>
+    meanAbsDiff(g, a) > 6 && meanAbsDiff(g, b) > 6);
+  if (!mids.length) return { type: "cut", duration: 0, direction: 1 };
+
+  const W = a.width;
+  let fade = 0, slide = 0, zoom = 0, slideDirection = 1;
+  for (const mid of mids) {
+    fade += blendResidual(mid, a, b);
+    let bestSlide = Infinity, bestDirection = 1;
+    for (const direction of [1, -1]) {
+      for (const frac of [0.15, 0.3, 0.5, 0.7, 0.85]) {
+        const r = slideResidual(mid, a, b,
+                                Math.max(1, Math.round(W * frac)), direction);
+        if (r < bestSlide) { bestSlide = r; bestDirection = direction; }
+      }
+    }
+    slide += bestSlide;
+    slideDirection = bestDirection;
+    zoom += Math.min(...[1.12, 1.25, 1.45].flatMap(s =>
+      [scaleResidual(mid, a, s), scaleResidual(mid, b, s),
+       scaleResidual(mid, b, 1 / s)]));
+  }
+  const scores = [["fade", fade], ["slide", slide], ["zoom", zoom]]
+    .map(([type, total]) => [type, total / mids.length])
+    .sort((x, y) => x[1] - y[1]);
+  // No model explains the in-between frames (busy motion, a wipe,
+  // a flash): call it a hard cut rather than forcing a match.
+  if (scores[0][1] > sceneDiff * 0.45)
+    return { type: "cut", duration: 0, direction: 1 };
+  const duration = Math.round(Math.min(0.7,
+    Math.max(0.2, (mids.length + 1) * interval)) * 100) / 100;
+  return { type: scores[0][0], duration,
+           direction: scores[0][0] === "slide" ? slideDirection : 1 };
+}
+
+// Majority transition across sampled cut windows, with the median
+// duration of the winning type.
+function transitionStyleFromWindows(windows, interval) {
+  const found = (windows || [])
+    .map(w => classifyTransitionWindow(w, interval)).filter(Boolean);
+  if (!found.length) return DEFAULT_TRANSITION;
+  const counts = {};
+  for (const f of found) counts[f.type] = (counts[f.type] || 0) + 1;
+  const type = ["fade", "slide", "zoom", "cut"]
+    .sort((x, y) => (counts[y] || 0) - (counts[x] || 0))[0];
+  if (type === "cut")
+    return { type, duration: 0, direction: 1, sampled: true };
+  const durations = found.filter(f => f.type === type)
+    .map(f => f.duration).sort((x, y) => x - y);
+  const direction = type === "slide"
+    ? (found.filter(f => f.type === "slide" && f.direction < 0).length >
+       found.filter(f => f.type === "slide" && f.direction > 0).length ? -1 : 1)
+    : 1;
+  return { type, duration: durations[Math.floor(durations.length / 2)],
+           direction, sampled: true };
+}
+
+// Eased 0..1 progress through a transition, or null when this
+// moment is not inside one (hard cut, or past its duration).
+function transitionProgress(t, transition) {
+  if (!transition || transition.type === "cut" || !transition.duration)
+    return null;
+  if (t < 0 || t >= transition.duration) return null;
+  const p = t / transition.duration;
+  return p * p * (3 - 2 * p);   // smoothstep
+}
+
 // ---------- inspiration analysis ----------
 async function analyzeInspo(file) {
   const url = URL.createObjectURL(file);
@@ -235,6 +397,7 @@ async function analyzeInspo(file) {
 
   // Scene pacing from frame differences.
   let cuts = 0, prev = null;
+  const cutTimes = [];
   const steps = Math.min(120, Math.max(10, Math.floor(duration * 2)));
   for (let i = 0; i < steps; i++) {
     await seek(duration * i / steps);
@@ -243,10 +406,34 @@ async function analyzeInspo(file) {
     if (prev) {
       let diff = 0;
       for (let p = 0; p < data.length; p += 16) diff += Math.abs(data[p] - prev[p]);
-      if (diff / (data.length / 16) > 28) cuts++;
+      if (diff / (data.length / 16) > 28) {
+        cuts++;
+        cutTimes.push(duration * i / steps);
+      }
     }
     prev = data;
   }
+  // Transition style: re-sample up to five cuts finely (the pacing
+  // scan only sees one frame every ~0.5s, too coarse to tell a
+  // fade from a hard cut). Each window runs from just before the
+  // cut could have started to just after it was detected.
+  const stepSeconds = duration / steps;
+  const picked = cutTimes.length <= 5 ? cutTimes
+    : [0, 1, 2, 3, 4].map(i =>
+        cutTimes[Math.floor(i * (cutTimes.length - 1) / 4)]);
+  const windows = [];
+  for (const cutAt of picked) {
+    const frames = [];
+    for (let t = cutAt - stepSeconds - 0.3; t <= cutAt + 0.41; t += 0.1) {
+      await seek(Math.max(0, t));
+      sctx.drawImage(video, 0, 0, small.width, small.height);
+      const img = sctx.getImageData(0, 0, small.width, small.height);
+      frames.push({ width: img.width, height: img.height, data: img.data });
+    }
+    windows.push(frames);
+  }
+  const transition = transitionStyleFromWindows(windows, 0.1);
+
   URL.revokeObjectURL(url);
   const avgScene = duration ? duration / (cuts + 1) : 4.0;
   return {
@@ -254,6 +441,7 @@ async function analyzeInspo(file) {
     avgScene: Math.min(7, Math.max(2.5, avgScene)),
     palette: ranked.length ? ranked : DEFAULT_PALETTE,
     caption,
+    transition,
   };
 }
 
@@ -436,8 +624,10 @@ function wrapText(ctx, text, maxWidth) {
 }
 
 function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
-                   hookText = null, hookDuration = HOOK_SECONDS) {
+                   hookText = null, hookDuration = HOOK_SECONDS,
+                   alpha = 1, bare = false) {
   const palette = style.palette;
+  ctx.globalAlpha = alpha;
   const c1 = scaled(palette[index % palette.length], 0.55);
   const c2 = scaled(palette[(index + 1) % palette.length], 0.30);
   const grad = ctx.createLinearGradient(0, 0, W * 0.3, H);
@@ -465,7 +655,7 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
     ? Math.min(1, Math.max(0, (t - hookDuration) / 0.3))
     : Math.min(1, t / 0.35);
   ctx.save();
-  ctx.globalAlpha = fade;
+  ctx.globalAlpha = fade * alpha;
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
   let size = W * 0.105;
   ctx.font = `800 ${size}px system-ui, sans-serif`;
@@ -492,12 +682,14 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
   ctx.restore();
 
   // Hook card over the opening seconds of the first scene.
-  if (index === 0 && hookText) drawHookCard(ctx, W, H, hookText, t, hookDuration);
+  if (!bare && index === 0 && hookText)
+    drawHookCard(ctx, W, H, hookText, t, hookDuration);
+  if (bare) { ctx.globalAlpha = 1; return; }
 
   // Karaoke caption card: each word lights up as it is spoken.
   // sceneDuration includes the silent gap after the voice track.
   ctx.save();
-  ctx.globalAlpha = Math.min(1, Math.max(0, (t - 0.15) / 0.3));
+  ctx.globalAlpha = alpha * Math.min(1, Math.max(0, (t - 0.15) / 0.3));
   const cap = style.caption || DEFAULT_CAPTION;
   const capSize = W * cap.sizeFrac;
   ctx.font = `700 ${capSize}px system-ui, sans-serif`;
@@ -563,6 +755,7 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
   ctx.restore();
 
   // Progress dots
+  ctx.globalAlpha = alpha;
   if (total > 1) {
     const gap = 34, x0 = W / 2 - (total - 1) * gap / 2, cy = H - H * 0.055;
     for (let i = 0; i < total; i++) {
@@ -571,6 +764,47 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
       ctx.fill();
     }
   }
+}
+
+// Draw the current scene, blended/pushed/zoomed over the previous
+// one while inside the sampled transition. The previous scene is
+// drawn bare (no captions or dots) so only its picture and keyword
+// carry over; the current scene's captions fade in as usual.
+function drawSceneWithTransition(ctx, W, H, scenes, durations, index, t,
+                                 hookText, hookDuration) {
+  const transition = style.transition || DEFAULT_TRANSITION;
+  const p = index > 0 ? transitionProgress(t, transition) : null;
+  if (p === null) {
+    drawScene(ctx, W, H, scenes[index], index, scenes.length, t,
+              durations[index], hookText, hookDuration);
+    return;
+  }
+  const drawPrev = () => drawScene(
+    ctx, W, H, scenes[index - 1], index - 1, scenes.length,
+    durations[index - 1], durations[index - 1], null, hookDuration, 1, true);
+  const drawCurrent = (alpha) => drawScene(
+    ctx, W, H, scenes[index], index, scenes.length, t,
+    durations[index], hookText, hookDuration, alpha);
+  if (transition.type === "slide") {
+    const dir = transition.direction || 1;
+    ctx.save(); ctx.translate(-dir * p * W, 0); drawPrev(); ctx.restore();
+    ctx.save(); ctx.translate(dir * (1 - p) * W, 0); drawCurrent(1);
+    ctx.restore();
+  } else if (transition.type === "zoom") {
+    // Punch in on the old scene while the new one settles from a
+    // slight overscale, crossfading between them.
+    ctx.save();
+    ctx.translate(W / 2, H / 2); ctx.scale(1 + 0.25 * p, 1 + 0.25 * p);
+    ctx.translate(-W / 2, -H / 2); drawPrev(); ctx.restore();
+    ctx.save();
+    const s = 1.18 - 0.18 * p;
+    ctx.translate(W / 2, H / 2); ctx.scale(s, s);
+    ctx.translate(-W / 2, -H / 2); drawCurrent(p); ctx.restore();
+  } else {   // fade
+    drawPrev();
+    drawCurrent(p);
+  }
+  ctx.globalAlpha = 1;
 }
 
 // ---------- generation ----------
@@ -642,9 +876,9 @@ async function generate() {
         while (index < durations.length - 1 && elapsed >= acc + durations[index]) {
           acc += durations[index]; index++;
         }
-        drawScene(ctx, W, H, scenes[index], index, scenes.length,
-                  Math.max(0, elapsed - acc), durations[index],
-                  hookText, hookDuration);
+        drawSceneWithTransition(ctx, W, H, scenes, durations, index,
+                                Math.max(0, elapsed - acc),
+                                hookText, hookDuration);
         requestAnimationFrame(tick);
       };
       tick();
@@ -777,6 +1011,12 @@ $("analyzeBtn").addEventListener("click", async () => {
     $("styleChips").innerHTML =
       [`Aspect ${style.aspect}`, `${style.duration}s`, `${style.cuts} cuts`,
        `~${style.avgScene.toFixed(1)}s per scene`,
+       style.transition && style.transition.sampled
+         ? (style.transition.type === "cut"
+              ? "Transitions: hard cuts"
+              : `Transitions: ${style.transition.type} ` +
+                `~${style.transition.duration.toFixed(1)}s`)
+         : "Transitions: fade (default)",
        style.caption.sampled
          ? `Captions ~${Math.round(style.caption.y * 100)}% down · ` +
            `${style.caption.color} on ${style.caption.outlineColor}` +
