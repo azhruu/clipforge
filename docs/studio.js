@@ -623,11 +623,45 @@ function wrapText(ctx, text, maxWidth) {
   return lines;
 }
 
+// Ken Burns camera move for one scene: a slow, eased zoom with a
+// gentle pan, alternating direction scene to scene so consecutive
+// scenes never drift the same way. Returns the scale about the
+// frame centre plus pan offsets as fractions of width/height.
+// The scale never drops to 1, and the pan stays inside the
+// overscale margin ((scale - 1) / 2), so the moving picture
+// always covers the whole frame with no edge gaps. Captions, the
+// hook card and progress dots are drawn outside this transform
+// and stay perfectly still for readability.
+const KEN_BURNS_MOVES = [
+  { from: 1.08, to: 1.18, panX: 0.020, panY: -0.012 },  // push in, drift right/up
+  { from: 1.18, to: 1.08, panX: -0.020, panY: 0.010 },  // pull back, drift left/down
+  { from: 1.08, to: 1.17, panX: -0.018, panY: 0.012 },  // push in, drift left/down
+  { from: 1.17, to: 1.08, panX: 0.018, panY: -0.010 },  // pull back, drift right/up
+];
+function kenBurnsAt(index, t, sceneDuration) {
+  const move = KEN_BURNS_MOVES[((index % 4) + 4) % 4];
+  const raw = sceneDuration > 0 ? t / sceneDuration : 1;
+  const clamped = Math.min(1, Math.max(0, raw));
+  const p = clamped * clamped * (3 - 2 * clamped);   // smoothstep ease
+  return {
+    scale: move.from + (move.to - move.from) * p,
+    panX: move.panX * (p - 0.5) * 2,
+    panY: move.panY * (p - 0.5) * 2,
+  };
+}
+
 function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
                    hookText = null, hookDuration = HOOK_SECONDS,
                    alpha = 1, bare = false) {
   const palette = style.palette;
   ctx.globalAlpha = alpha;
+  // Ken Burns: move the scene picture (background + keyword);
+  // captions, hook card and dots below stay untransformed.
+  const kb = kenBurnsAt(index, t, sceneDuration);
+  ctx.save();
+  ctx.translate(W / 2 + kb.panX * W, H / 2 + kb.panY * H);
+  ctx.scale(kb.scale, kb.scale);
+  ctx.translate(-W / 2, -H / 2);
   const c1 = scaled(palette[index % palette.length], 0.55);
   const c2 = scaled(palette[(index + 1) % palette.length], 0.30);
   const grad = ctx.createLinearGradient(0, 0, W * 0.3, H);
@@ -635,9 +669,7 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
   ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
 
   const rng = seededRandom(1000 + index);
-  const drift = (t / sceneDuration - 0.5) * W * 0.06 * (index % 2 ? -1 : 1);
   ctx.save();
-  ctx.translate(drift, 0);
   for (let i = 0; i < 7; i++) {
     const cx = rng() * W, cy = rng() * H, r = 90 + rng() * 250;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -680,6 +712,8 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
   ctx.beginPath();
   ctx.roundRect((W - ruleW) / 2, y + 6, ruleW, 12, 6); ctx.fill();
   ctx.restore();
+  ctx.restore();   // end Ken Burns transform
+  ctx.globalAlpha = alpha;
 
   // Hook card over the opening seconds of the first scene.
   if (!bare && index === 0 && hookText)
