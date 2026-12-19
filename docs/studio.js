@@ -841,6 +841,165 @@ function drawSceneWithTransition(ctx, W, H, scenes, durations, index, t,
   ctx.globalAlpha = 1;
 }
 
+
+// ---------- background music with auto-ducking ----------
+// Music sits under the narration: it swells in the pauses between
+// scenes and ducks down while the voice is speaking, with smooth
+// ramps so the level change never clicks. The envelope is worked
+// out from the voice track's known schedule (each scene buffer and
+// the silent gap after it), so ducking lines up exactly with the
+// narration instead of reacting late. Tracks are either generated
+// live with WebAudio oscillators (no audio files, nothing to
+// license) or a music file the creator uploads themselves.
+const MUSIC_TRACKS = {
+  calm:      { label: "Calm pad",    chordSeconds: 4, wave: "sine",
+               chords: [[261.63, 329.63, 392.00],   // C major
+                        [220.00, 261.63, 329.63],   // A minor
+                        [174.61, 220.00, 261.63],   // F major
+                        [196.00, 246.94, 293.66]] },// G major
+  upbeat:    { label: "Upbeat pulse", chordSeconds: 2, wave: "triangle",
+               arpeggio: true,
+               chords: [[261.63, 329.63, 392.00],
+                        [196.00, 246.94, 293.66],
+                        [220.00, 261.63, 329.63],
+                        [174.61, 220.00, 261.63]] },
+  cinematic: { label: "Cinematic",   chordSeconds: 4, wave: "triangle",
+               chords: [[146.83, 174.61, 220.00],   // D minor
+                        [116.54, 146.83, 174.61],   // Bb major
+                        [174.61, 220.00, 261.63],   // F major
+                        [130.81, 164.81, 196.00]] },// C major
+};
+const DUCK_RATIO = 0.32;    // music level while narration speaks
+const DUCK_RAMP = 0.18;     // seconds to duck / recover
+
+// Gain automation points [{time, gain}] for the music bus, times
+// relative to the first voice buffer. Full level in pauses,
+// ducked during every voice interval, faded in at the start and
+// out over the final second. Overlapping intervals are merged.
+function duckingEnvelope(voiceIntervals, totalDuration, baseGain,
+                         duckRatio = DUCK_RATIO, ramp = DUCK_RAMP) {
+  if (!(totalDuration > 0) || !(baseGain > 0)) return [];
+  const ducked = baseGain * duckRatio;
+  const merged = [];
+  const sorted = (voiceIntervals || [])
+    .filter(iv => iv && iv.end > iv.start)
+    .map(iv => ({ start: Math.max(0, iv.start),
+                  end: Math.min(totalDuration, iv.end) }))
+    .filter(iv => iv.end > iv.start)
+    .sort((a, b) => a.start - b.start);
+  for (const iv of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && iv.start - last.end < ramp * 1.5) last.end = Math.max(last.end, iv.end);
+    else merged.push({ ...iv });
+  }
+  const points = [{ time: 0, gain: 0 }];
+  const push = (time, gain) => {
+    const t = Math.min(totalDuration, Math.max(0, time));
+    const last = points[points.length - 1];
+    if (Math.abs(last.time - t) < 1e-6) last.gain = gain;
+    else points.push({ time: t, gain });
+  };
+  // Fade in to whichever level the opening moment calls for.
+  const opensWithVoice = merged.length && merged[0].start < ramp;
+  push(Math.min(0.8, totalDuration), opensWithVoice ? ducked : baseGain);
+  for (const iv of merged) {
+    if (iv.start >= ramp) {           // swell before, duck into voice
+      push(iv.start - ramp, baseGain);
+      push(iv.start + ramp * 0.5, ducked);
+    }
+    if (iv.end < totalDuration - 0.05) {  // recover in the pause
+      push(iv.end, ducked);
+      push(iv.end + ramp, baseGain);
+    }
+  }
+  // Fade out over the last second (or what is left of it).
+  const fadeStart = Math.max(points[points.length - 1].time,
+                             totalDuration - 1.0);
+  if (fadeStart < totalDuration) {
+    const before = points[points.length - 1];
+    push(fadeStart, before.gain);
+    push(totalDuration, 0);
+  }
+  return points;
+}
+
+// Start a music track into `destination` at absolute context time
+// `startAt`, applying the ducking envelope. `source` is either a
+// MUSIC_TRACKS key or { buffer } for an uploaded file (looped).
+// Returns a stop() that silences and releases every node.
+function startBackgroundMusic(audioCtx, destination, source, startAt,
+                              voiceIntervals, totalDuration, baseGain) {
+  const bus = audioCtx.createGain();
+  bus.gain.value = 0;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = "lowpass"; filter.frequency.value = 5200;
+  bus.connect(filter); filter.connect(destination);
+  for (const point of duckingEnvelope(voiceIntervals, totalDuration, baseGain)) {
+    bus.gain.linearRampToValueAtTime(point.gain, startAt + point.time);
+  }
+  const nodes = [];
+  const endAt = startAt + totalDuration + 0.1;
+  if (source && source.buffer) {
+    const src = audioCtx.createBufferSource();
+    src.buffer = source.buffer; src.loop = true;
+    src.connect(bus); src.start(startAt); src.stop(endAt);
+    nodes.push(src);
+  } else {
+    const track = MUSIC_TRACKS[source] || MUSIC_TRACKS.calm;
+    const step = track.chordSeconds;
+    for (let t = 0, i = 0; t < totalDuration; t += step, i++) {
+      const chord = track.chords[i % track.chords.length];
+      const at = startAt + t;
+      const until = Math.min(endAt, at + step + 0.6);
+      for (const freq of chord) {
+        const osc = audioCtx.createOscillator();
+        osc.type = track.wave; osc.frequency.value = freq;
+        const g = audioCtx.createGain();
+        g.gain.setValueAtTime(0, at);
+        g.gain.linearRampToValueAtTime(0.16, at + Math.min(0.7, step / 3));
+        g.gain.setValueAtTime(0.16, Math.max(at, until - 0.7));
+        g.gain.linearRampToValueAtTime(0, until);
+        osc.connect(g); g.connect(bus);
+        osc.start(at); osc.stop(until + 0.05);
+        nodes.push(osc);
+      }
+      // Root bass, one octave under the chord.
+      const bass = audioCtx.createOscillator();
+      bass.type = "sine"; bass.frequency.value = chord[0] / 2;
+      const bg = audioCtx.createGain();
+      bg.gain.setValueAtTime(0, at);
+      bg.gain.linearRampToValueAtTime(0.20, at + 0.25);
+      bg.gain.setValueAtTime(0.20, Math.max(at, until - 0.5));
+      bg.gain.linearRampToValueAtTime(0, until);
+      bass.connect(bg); bg.connect(bus);
+      bass.start(at); bass.stop(until + 0.05);
+      nodes.push(bass);
+      if (track.arpeggio) {
+        const notes = [...chord, chord[1] * 2, chord[2] * 2, chord[1] * 2];
+        notes.forEach((freq, n) => {
+          const noteAt = at + n * (step / notes.length);
+          if (noteAt >= endAt) return;
+          const osc = audioCtx.createOscillator();
+          osc.type = "sine"; osc.frequency.value = freq * 2;
+          const g = audioCtx.createGain();
+          g.gain.setValueAtTime(0, noteAt);
+          g.gain.linearRampToValueAtTime(0.07, noteAt + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.001, noteAt + step / notes.length);
+          osc.connect(g); g.connect(bus);
+          osc.start(noteAt); osc.stop(noteAt + step / notes.length + 0.05);
+          nodes.push(osc);
+        });
+      }
+    }
+  }
+  return () => {
+    try { bus.gain.cancelScheduledValues(audioCtx.currentTime); } catch {}
+    try { bus.gain.setTargetAtTime(0, audioCtx.currentTime, 0.05); } catch {}
+    for (const node of nodes) { try { node.stop(); } catch {} }
+    try { bus.disconnect(); filter.disconnect(); } catch {}
+  };
+}
+
 // ---------- generation ----------
 async function generate() {
   const script = $("script").value.trim();
@@ -873,6 +1032,20 @@ async function generate() {
 
     const gap = 0.4;
     const durations = buffers.map(b => b.duration + gap);
+    const musicChoice = $("music").value;
+    const musicVolume = Number($("musicVolume").value) / 100;
+    let musicSource = musicChoice;
+    if (musicChoice === "upload") {
+      const file = $("musicFile").files[0];
+      if (!file) throw new Error("Pick a music file, or choose a built-in track.");
+      status("Reading your music file…");
+      try {
+        musicSource = { buffer: await audioCtx.decodeAudioData(
+          await file.arrayBuffer()) };
+      } catch {
+        throw new Error("Could not read that music file. Try MP3, WAV or M4A.");
+      }
+    }
     const hookText = deriveHook(script, $("hook").value, title);
     const hookDuration = Math.min(HOOK_SECONDS, durations[0] || HOOK_SECONDS);
     const totalDuration = durations.reduce((a, b) => a + b, 0);
@@ -880,6 +1053,11 @@ async function generate() {
     const stream = canvas.captureStream(30);
     const dest = audioCtx.createMediaStreamDestination();
     stream.addTrack(dest.stream.getAudioTracks()[0]);
+    // Voice and music share a gentle compressor so the ducked
+    // music plus narration never clips the recording.
+    const master = audioCtx.createDynamicsCompressor();
+    master.threshold.value = -14; master.ratio.value = 4;
+    master.connect(dest);
     const mime = ["video/mp4;codecs=avc1.640028,mp4a.40.2",
                   "video/webm;codecs=vp9,opus", "video/webm"]
       .find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
@@ -895,11 +1073,23 @@ async function generate() {
     await audioCtx.resume();
     const startAt = audioCtx.currentTime + 0.25;
     let when = startAt;
+    const voiceIntervals = [];
     buffers.forEach((buffer) => {
       const src = audioCtx.createBufferSource();
-      src.buffer = buffer; src.connect(dest); src.start(when);
+      src.buffer = buffer; src.connect(master); src.start(when);
+      voiceIntervals.push({ start: when - startAt,
+                            end: when - startAt + buffer.duration });
       when += buffer.duration + gap;
     });
+    let stopMusic = null;
+    if (musicChoice !== "none" && musicVolume > 0) {
+      // Uploaded tracks are mastered loud; generated pads are
+      // quieter, so each gets its own scaling at the same slider.
+      const baseGain = musicVolume *
+        (musicSource && musicSource.buffer ? 0.45 : 0.9);
+      stopMusic = startBackgroundMusic(audioCtx, master, musicSource,
+        startAt, voiceIntervals, totalDuration, baseGain);
+    }
     recorder.start(250);
 
     await new Promise((resolve) => {
@@ -918,6 +1108,7 @@ async function generate() {
       tick();
     });
     recorder.stop();
+    if (stopMusic) stopMusic();
     await stopped;
     await audioCtx.close();
 
@@ -1068,6 +1259,9 @@ $("script").addEventListener("input", (e) => {
   const words = e.target.value.trim().split(/\s+/).filter(Boolean).length;
   $("wordCount").textContent =
     `${words} words · about ${Math.round(words / 2.6)} seconds of narration`;
+});
+$("music").addEventListener("change", (e) => {
+  $("musicFile").disabled = e.target.value !== "upload";
 });
 $("genBtn").addEventListener("click", generate);
 $("extractBtn").addEventListener("click", async () => {

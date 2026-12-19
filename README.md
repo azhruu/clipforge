@@ -70,6 +70,7 @@ Working today (v0.1):
 - ✅ Inspiration analysis: aspect ratio, scene pacing, colour palette
 - ✅ Caption style sampling in the browser studio: caption position, size, text/outline colours, boxed vs outlined, and highlight colour read from inspiration frames (falls back to the default style when no captions are detected)
 - ✅ Hook card opening in the browser studio: big title text over the first 2 seconds (your hook text, title, or opening line), styled with the sampled caption colours, fading into the first scene
+- ✅ Background music with auto-ducking in the browser studio: three generated tracks (calm, upbeat, cinematic) or your own uploaded music, automatically lowered under the narration and swelling in the pauses, with a volume slider
 - ✅ Ken Burns zoom/pan on every scene in the browser studio: a slow eased push-in or pull-back with a gentle drift, alternating direction per scene, while captions stay still for readability
 - ✅ Scene transitions matched to the inspiration in the browser studio: its cuts are re-sampled finely and classified as fade, slide, zoom punch or hard cut, and the majority style (with its duration) is used between generated scenes
 - ✅ Script → scene breakdown matched to reference pacing
@@ -80,8 +81,7 @@ Working today (v0.1):
 
 In progress — see [ROADMAP.md](ROADMAP.md): local diffusion
 text/image-to-video backends (Wan / LTX-Video via ComfyUI), topic-to-
-script with a local LLM, karaoke captions with Whisper, music and
-sound effects, full dashboard with model management and hardware
+script with a local LLM, karaoke captions with Whisper, sound effects, full dashboard with model management and hardware
 monitoring, batch generation.
 
 ## Generate on GitHub (no install)
