@@ -18,7 +18,8 @@ const DEFAULT_CAPTION = {
 let style = { aspect: "9:16", palette: DEFAULT_PALETTE, avgScene: 4.0,
               caption: DEFAULT_CAPTION,
               transition: { type: "fade", duration: 0.35, direction: 1,
-                            sampled: false } };
+                            sampled: false },
+              voice: null };
 let tts = null;
 
 // ---------- script helpers ----------
@@ -433,6 +434,7 @@ async function analyzeInspo(file) {
     windows.push(frames);
   }
   const transition = transitionStyleFromWindows(windows, 0.1);
+  const voice = await voiceCharacterFromFile(file);
 
   URL.revokeObjectURL(url);
   const avgScene = duration ? duration / (cuts + 1) : 4.0;
@@ -442,7 +444,154 @@ async function analyzeInspo(file) {
     palette: ranked.length ? ranked : DEFAULT_PALETTE,
     caption,
     transition,
+    voice,
   };
+}
+
+// ---------- voice character matching ----------
+// The inspiration's narrator is characterised from its audio track:
+// median fundamental pitch by autocorrelation over voiced frames,
+// and speaking rate from syllable-like energy peaks in the voiced
+// stretches. The closest built-in voice (by pitch, log scale) is
+// then pre-selected and Kokoro's speed is nudged toward the
+// sampled pace. This matches voice *character* (deep/bright,
+// slow/fast) with an original stock voice -- it never clones the
+// inspiration speaker. Returns null when too little voiced audio
+// is found, so the caller keeps the user's own voice choice.
+const VOICE_CATALOG = [
+  { id: "af_heart", label: "Heart (female, US)", pitchHz: 200 },
+  { id: "am_michael", label: "Michael (male, US)", pitchHz: 115 },
+  { id: "af_bella", label: "Bella (female, US)", pitchHz: 215 },
+  { id: "am_fenrir", label: "Fenrir (male, US)", pitchHz: 100 },
+  { id: "bf_emma", label: "Emma (female, UK)", pitchHz: 190 },
+  { id: "bm_george", label: "George (male, UK)", pitchHz: 125 },
+];
+const BASE_WORDS_PER_MINUTE = 156;   // splitScenes assumes 2.6 words/s
+
+function pickClosestVoice(pitchHz) {
+  let best = null, bestDist = Infinity;
+  for (const voice of VOICE_CATALOG) {
+    const dist = Math.abs(Math.log(pitchHz / voice.pitchHz));
+    if (dist < bestDist) { bestDist = dist; best = voice; }
+  }
+  return best;
+}
+
+function speedForRate(wordsPerMinute) {
+  if (!wordsPerMinute) return 1;
+  const speed = Math.min(1.15, Math.max(0.85,
+    wordsPerMinute / BASE_WORDS_PER_MINUTE));
+  return Math.round(speed * 100) / 100;
+}
+
+function estimateVoiceCharacter(samples, sampleRate) {
+  if (!samples || !sampleRate || samples.length < sampleRate * 2)
+    return null;
+  // Decimate to ~8 kHz: pitch and envelope need no more, and the
+  // autocorrelation stays cheap on a minute of audio.
+  const factor = Math.max(1, Math.round(sampleRate / 8000));
+  const rate = sampleRate / factor;
+  const maxSamples = Math.floor(rate * 60);
+  const mono = new Float32Array(
+    Math.min(maxSamples, Math.floor(samples.length / factor)));
+  for (let i = 0; i < mono.length; i++) {
+    let sum = 0;
+    for (let j = 0; j < factor; j++) sum += samples[i * factor + j] || 0;
+    mono[i] = sum / factor;
+  }
+  // Frame energies (25 ms hop, 40 ms window) drive both the voiced
+  // gate and the syllable-peak rate estimate.
+  const hop = Math.round(rate * 0.025), win = Math.round(rate * 0.04);
+  const frames = Math.floor((mono.length - win) / hop);
+  if (frames < 40) return null;
+  const rms = new Float64Array(frames);
+  let energySum = 0;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = 0; i < win; i++) { const v = mono[f * hop + i]; sum += v * v; }
+    rms[f] = Math.sqrt(sum / win);
+    energySum += rms[f];
+  }
+  const meanRms = energySum / frames;
+  if (meanRms < 0.005) return null;            // effectively silent
+  const voicedGate = Math.max(0.01, meanRms * 0.55);
+
+  // Pitch per voiced frame: normalised autocorrelation, lag range
+  // 70-400 Hz, smallest lag near the peak wins (octave guard).
+  const minLag = Math.floor(rate / 400), maxLag = Math.ceil(rate / 70);
+  const pitches = [];
+  for (let f = 0; f < frames; f += 2) {        // every 50 ms is plenty
+    if (rms[f] < voicedGate) continue;
+    const start = f * hop;
+    let bestLag = -1, bestCorr = 0;
+    const corrs = new Float64Array(maxLag + 1);
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let dot = 0, a = 0, b = 0;
+      for (let i = 0; i + lag < win; i++) {
+        const x = mono[start + i], y = mono[start + i + lag];
+        dot += x * y; a += x * x; b += y * y;
+      }
+      corrs[lag] = a && b ? dot / Math.sqrt(a * b) : 0;
+      if (corrs[lag] > bestCorr) { bestCorr = corrs[lag]; bestLag = lag; }
+    }
+    if (bestLag < 0 || bestCorr < 0.45) continue;
+    let lag = bestLag;
+    for (let l = minLag; l < bestLag; l++)
+      if (corrs[l] >= bestCorr * 0.97) { lag = l; break; }
+    pitches.push(rate / lag);
+  }
+  if (pitches.length < 8) return null;
+  pitches.sort((a, b) => a - b);
+  const pitchHz = Math.round(pitches[Math.floor(pitches.length / 2)]);
+
+  // Speaking rate: peaks in the smoothed energy envelope, at
+  // least 120 ms apart, approximate syllable nuclei; ~1.35
+  // syllables per English word converts to words per minute.
+  let peaks = 0, lastPeak = -Infinity;
+  for (let f = 2; f < frames - 2; f++) {
+    const v = (rms[f - 1] + rms[f] * 2 + rms[f + 1]) / 4;
+    const prev = (rms[f - 2] + rms[f - 1] * 2 + rms[f]) / 4;
+    const next = (rms[f] + rms[f + 1] * 2 + rms[f + 2]) / 4;
+    if (v > voicedGate && v >= prev && v > next &&
+        f - lastPeak >= 5) { peaks++; lastPeak = f; }
+  }
+  // Rate is over the whole clip, pauses included: that is the
+  // pace the generated narration should match.
+  const totalSeconds = frames * 0.025;
+  let wordsPerMinute = null;
+  if (peaks >= 10 && totalSeconds > 2) {
+    wordsPerMinute = Math.round(Math.min(220, Math.max(90,
+      peaks / totalSeconds / 1.35 * 60)));
+  }
+  const voice = pickClosestVoice(pitchHz);
+  return { pitchHz, wordsPerMinute, voiceId: voice.id,
+           voiceLabel: voice.label, speed: speedForRate(wordsPerMinute),
+           sampled: true };
+}
+
+// Decode the inspiration's audio track and characterise its voice.
+// Any failure (no audio track, undecodable container) returns null
+// and style analysis carries on without voice matching.
+async function voiceCharacterFromFile(file) {
+  const decodeCtx = new AudioContext();
+  try {
+    const decoded = await decodeCtx.decodeAudioData(
+      await file.arrayBuffer());
+    const channels = [];
+    for (let c = 0; c < decoded.numberOfChannels; c++)
+      channels.push(decoded.getChannelData(c));
+    const length = Math.min(channels[0].length,
+      Math.floor(decoded.sampleRate * 60));
+    const mono = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+      let sum = 0;
+      for (const ch of channels) sum += ch[i];
+      mono[i] = sum / channels.length;
+    }
+    return estimateVoiceCharacter(mono, decoded.sampleRate);
+  } catch {
+    return null;
+  } finally { decodeCtx.close(); }
 }
 
 // ---------- voice ----------
@@ -1018,7 +1167,11 @@ async function generate() {
     const buffers = [];
     for (let i = 0; i < scenes.length; i++) {
       status(`Voicing scene ${i + 1} of ${scenes.length}…`);
-      const audio = await engine.generate(scenes[i], { voice });
+      // Pace follows the inspiration when its voice was sampled;
+      // the voice itself is whatever the select holds, so a manual
+      // change after analysis is respected.
+      const speed = style.voice ? style.voice.speed : 1;
+      const audio = await engine.generate(scenes[i], { voice, speed });
       const buffer = audioCtx.createBuffer(1, audio.audio.length, audio.sampling_rate);
       buffer.copyToChannel(audio.audio, 0);
       buffers.push(buffer);
@@ -1232,6 +1385,7 @@ $("analyzeBtn").addEventListener("click", async () => {
   try {
     style = await analyzeInspo(file);
     $("format").value = style.aspect;
+    if (style.voice) $("voice").value = style.voice.voiceId;
     $("styleStatus").textContent = "";
     $("styleChips").innerHTML =
       [`Aspect ${style.aspect}`, `${style.duration}s`, `${style.cuts} cuts`,
@@ -1247,6 +1401,12 @@ $("analyzeBtn").addEventListener("click", async () => {
            `${style.caption.color} on ${style.caption.outlineColor}` +
            (style.caption.boxed ? " (boxed)" : " (outlined)")
          : "Captions: default style (none detected)",
+       style.voice
+         ? `Voice ~${style.voice.pitchHz} Hz` +
+           (style.voice.wordsPerMinute
+              ? ` · ~${style.voice.wordsPerMinute} wpm` : "") +
+           ` → ${style.voice.voiceLabel} at ${style.voice.speed}×`
+         : "Voice: your selection (none detected)",
        ...style.palette.map(c =>
          `<span class="swatch" style="background:${c}"></span>${c}`)]
       .map(t => `<span class="chip">${t}</span>`).join("");
