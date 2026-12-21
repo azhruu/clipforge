@@ -23,7 +23,7 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] Ken Burns zoom/pan on every scene
 - [x] Background music with auto-ducking under narration
 - [x] Voice character matching: estimate pitch/speed, pick closest voice
-- [ ] Sound effects on scene changes and keyword reveals
+- [x] Sound effects on scene changes and keyword reveals
 - [ ] Progress bar and end-screen follow card
 - [ ] Scene imagery: generated art per keyword instead of plain gradient
 - [ ] Multiple inspiration videos blended into one style profile

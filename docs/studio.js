@@ -1149,6 +1149,114 @@ function startBackgroundMusic(audioCtx, destination, source, startAt,
   };
 }
 
+// ---------- sound effects ----------
+// A soft whoosh carries each scene change and a short pop marks
+// the moment the scene's big keyword finishes fading in (on the
+// first scene that is after the hook card clears). Effects are
+// synthesised with WebAudio -- filtered noise for the whoosh, a
+// falling sine for the pop -- so there are no audio files to
+// license, and they are scheduled on the same master bus as the
+// narration and music, so they land in the exported video, not
+// just the preview. One whoosh and at most one pop per scene,
+// never a tick per spoken word, keeps them from wearing out
+// their welcome; very short scenes drop the pop, and effects
+// closer than 0.35s to the previous one are skipped entirely.
+// Pure schedule: [{ time, type, scene, duration }], times in
+// seconds from the first voice buffer.
+function sfxSchedule(durations, options = {}) {
+  const hookDuration = options.hookDuration ?? 2.0;
+  const transition = options.transition || {};
+  const isCut = transition.type === "cut" || !(transition.duration > 0);
+  const events = [];
+  let start = 0;
+  (durations || []).forEach((duration, scene) => {
+    if (!(duration > 0)) return;
+    const end = start + duration;
+    if (scene > 0) {
+      // Sweep across the boundary: most of the whoosh sits in the
+      // silent gap before the next narration starts. A hard cut
+      // gets a shorter, softer swish centred on the cut itself.
+      const whooshDuration = isCut ? 0.22 : 0.38;
+      events.push({
+        time: Math.max(0, start - (isCut ? 0.04 : 0.18)),
+        type: "whoosh", scene, duration: whooshDuration,
+      });
+    }
+    // Keyword reveal: the typography fades in over 0.35s from the
+    // scene start (held behind the hook card on scene one), so
+    // the pop lands as it reaches full opacity -- clear of the
+    // whoosh, and only when the scene is long enough to hold it.
+    const revealAt = scene === 0 ? hookDuration + 0.3 : start + 0.35;
+    if (revealAt < end - 0.15)
+      events.push({ time: revealAt, type: "pop", scene, duration: 0.15 });
+    start = end;
+  });
+  const kept = [];
+  for (const event of events.sort((a, b) => a.time - b.time)) {
+    const last = kept[kept.length - 1];
+    if (last && event.time - last.time < 0.35) continue;
+    kept.push({ ...event, time: Math.round(event.time * 1000) / 1000 });
+  }
+  return kept;
+}
+
+// Schedule every effect into `destination` (the shared master
+// bus) at absolute context times. `volume` is 0..1 from the UI
+// slider; the bus scaling keeps even full volume under the
+// narration. Returns a stop() that silences and releases nodes.
+function startSoundEffects(audioCtx, destination, events, startAt, volume) {
+  const bus = audioCtx.createGain();
+  bus.gain.value = Math.min(1, Math.max(0, volume)) * 0.4;
+  bus.connect(destination);
+  const nodes = [];
+  // One shared noise buffer for every whoosh.
+  const noise = audioCtx.createBuffer(
+    1, Math.ceil(audioCtx.sampleRate * 0.5), audioCtx.sampleRate);
+  const samples = noise.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+  for (const event of events || []) {
+    const at = startAt + event.time;
+    if (event.type === "whoosh") {
+      const src = audioCtx.createBufferSource();
+      src.buffer = noise;
+      src.loop = true;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = "bandpass"; filter.Q.value = 0.9;
+      // Sweep up through the boundary, then settle back down.
+      filter.frequency.setValueAtTime(350, at);
+      filter.frequency.exponentialRampToValueAtTime(
+        1600, at + event.duration * 0.65);
+      filter.frequency.exponentialRampToValueAtTime(
+        700, at + event.duration);
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.55, at + event.duration * 0.4);
+      g.gain.linearRampToValueAtTime(0, at + event.duration);
+      src.connect(filter); filter.connect(g); g.connect(bus);
+      src.start(at); src.stop(at + event.duration + 0.05);
+      nodes.push(src);
+    } else {   // pop
+      const osc = audioCtx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(540, at);
+      osc.frequency.exponentialRampToValueAtTime(190, at + 0.11);
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.7, at + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, at + event.duration);
+      osc.connect(g); g.connect(bus);
+      osc.start(at); osc.stop(at + event.duration + 0.05);
+      nodes.push(osc);
+    }
+  }
+  return () => {
+    try { bus.gain.cancelScheduledValues(audioCtx.currentTime); } catch {}
+    try { bus.gain.setTargetAtTime(0, audioCtx.currentTime, 0.03); } catch {}
+    for (const node of nodes) { try { node.stop(); } catch {} }
+    try { bus.disconnect(); } catch {}
+  };
+}
+
 // ---------- generation ----------
 async function generate() {
   const script = $("script").value.trim();
@@ -1187,6 +1295,8 @@ async function generate() {
     const durations = buffers.map(b => b.duration + gap);
     const musicChoice = $("music").value;
     const musicVolume = Number($("musicVolume").value) / 100;
+    const sfxChoice = $("sfx").value;
+    const sfxVolume = Number($("sfxVolume").value) / 100;
     let musicSource = musicChoice;
     if (musicChoice === "upload") {
       const file = $("musicFile").files[0];
@@ -1206,8 +1316,8 @@ async function generate() {
     const stream = canvas.captureStream(30);
     const dest = audioCtx.createMediaStreamDestination();
     stream.addTrack(dest.stream.getAudioTracks()[0]);
-    // Voice and music share a gentle compressor so the ducked
-    // music plus narration never clips the recording.
+    // Voice, music and sound effects share a gentle compressor
+    // so the ducked music plus narration never clips the recording.
     const master = audioCtx.createDynamicsCompressor();
     master.threshold.value = -14; master.ratio.value = 4;
     master.connect(dest);
@@ -1243,6 +1353,14 @@ async function generate() {
       stopMusic = startBackgroundMusic(audioCtx, master, musicSource,
         startAt, voiceIntervals, totalDuration, baseGain);
     }
+    let stopSfx = null;
+    if (sfxChoice !== "off" && sfxVolume > 0) {
+      // Same master bus as voice and music, so the whooshes and
+      // keyword pops are recorded into the exported video.
+      stopSfx = startSoundEffects(audioCtx, master,
+        sfxSchedule(durations, { hookDuration, transition: style.transition }),
+        startAt, sfxVolume);
+    }
     recorder.start(250);
 
     await new Promise((resolve) => {
@@ -1262,6 +1380,7 @@ async function generate() {
     });
     recorder.stop();
     if (stopMusic) stopMusic();
+    if (stopSfx) stopSfx();
     await stopped;
     await audioCtx.close();
 
@@ -1422,6 +1541,9 @@ $("script").addEventListener("input", (e) => {
 });
 $("music").addEventListener("change", (e) => {
   $("musicFile").disabled = e.target.value !== "upload";
+});
+$("sfx").addEventListener("change", (e) => {
+  $("sfxVolume").disabled = e.target.value === "off";
 });
 $("genBtn").addEventListener("click", generate);
 $("extractBtn").addEventListener("click", async () => {

@@ -72,6 +72,7 @@ Working today (v0.1):
 - ✅ Hook card opening in the browser studio: big title text over the first 2 seconds (your hook text, title, or opening line), styled with the sampled caption colours, fading into the first scene
 - ✅ Voice character matching in the browser studio: the inspiration narrator's median pitch (autocorrelation over voiced frames) and speaking rate (syllable-like energy peaks) are estimated from its audio track, the closest built-in Kokoro voice is pre-selected, and narration speed is nudged toward the sampled pace — character matching with a stock voice, never cloning; silent or music-only inspirations keep your own voice choice
 - ✅ Background music with auto-ducking in the browser studio: three generated tracks (calm, upbeat, cinematic) or your own uploaded music, automatically lowered under the narration and swelling in the pauses, with a volume slider
+- ✅ Sound effects in the browser studio: a soft synthesised whoosh on every scene change (shorter and softer for hard cuts) and a short pop as each scene keyword appears, mixed under the narration into the exported video, with an on/off switch and volume slider
 - ✅ Ken Burns zoom/pan on every scene in the browser studio: a slow eased push-in or pull-back with a gentle drift, alternating direction per scene, while captions stay still for readability
 - ✅ Scene transitions matched to the inspiration in the browser studio: its cuts are re-sampled finely and classified as fade, slide, zoom punch or hard cut, and the majority style (with its duration) is used between generated scenes
 - ✅ Script → scene breakdown matched to reference pacing
@@ -82,7 +83,7 @@ Working today (v0.1):
 
 In progress — see [ROADMAP.md](ROADMAP.md): local diffusion
 text/image-to-video backends (Wan / LTX-Video via ComfyUI), topic-to-
-script with a local LLM, karaoke captions with Whisper, sound effects, full dashboard with model management and hardware
+script with a local LLM, karaoke captions with Whisper, full dashboard with model management and hardware
 monitoring, batch generation.
 
 ## Generate on GitHub (no install)
