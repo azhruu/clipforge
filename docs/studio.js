@@ -746,6 +746,118 @@ function drawHookCard(ctx, W, H, text, t, duration) {
   ctx.restore();
 }
 
+// ---------- progress bar and end-screen follow card ----------
+// Short-form videos carry two retention cues the studio lacked: a
+// thin bar along the bottom edge that fills across the WHOLE video
+// (the scene dots only say which scene, not how far through), and
+// an end-screen card over the final seconds asking viewers to
+// follow, so the last frame is a call to action instead of a scene
+// simply stopping. Both use the sampled caption highlight /
+// palette accent, like the hook card. The timing helpers are pure
+// so they can be tested without a canvas.
+// [pure:progress-endcard]
+const END_CARD_SECONDS = 2.5;
+function progressFraction(elapsed, total) {
+  if (!(total > 0) || !(elapsed > 0)) return 0;
+  return Math.min(1, elapsed / total);
+}
+function deriveFollowText(followText) {
+  const clean = (followText || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "Follow for more";
+  return clean.length > 48
+    ? clean.slice(0, 48).replace(/\s+\S*$/, "").trim() || clean.slice(0, 48)
+    : clean;
+}
+// Pure timing for the end card: it appears for the last
+// END_CARD_SECONDS (capped at 35% of a very short video so it
+// never covers most of it), eases in, then holds to the final
+// frame -- there is no fade-out, the card IS the ending.
+function endCardState(elapsed, total, duration = END_CARD_SECONDS) {
+  if (!(total > 0) || !(duration > 0)) {
+    return { visible: false, alpha: 0, scale: 1 };
+  }
+  const window_ = Math.min(duration, total * 0.35);
+  const start = total - window_;
+  if (elapsed < start) return { visible: false, alpha: 0, scale: 1 };
+  const fadeIn = Math.min(1, (elapsed - start) / 0.35);
+  const eased = 1 - Math.pow(1 - fadeIn, 3);
+  return { visible: true, alpha: fadeIn, scale: 0.94 + 0.06 * eased };
+}
+// [/pure:progress-endcard]
+function drawProgressBar(ctx, W, H, fraction) {
+  const palette = style.palette;
+  const cap = style.caption || DEFAULT_CAPTION;
+  const barH = Math.max(8, Math.round(H * 0.006));
+  ctx.save();
+  ctx.fillStyle = "rgba(255,255,255,0.22)";
+  ctx.fillRect(0, H - barH, W, barH);
+  ctx.fillStyle = cap.highlight || palette[0];
+  ctx.fillRect(0, H - barH, W * Math.min(1, Math.max(0, fraction)), barH);
+  ctx.restore();
+}
+function drawEndCard(ctx, W, H, text, elapsed, total) {
+  const state = endCardState(elapsed, total);
+  if (!state.visible || !text) return;
+  const palette = style.palette;
+  const cap = style.caption || DEFAULT_CAPTION;
+  const accent = cap.highlight || palette[0];
+  const centreY = H * 0.42;
+  ctx.save();
+  // Dim the final scene behind the card so it reads as an ending.
+  ctx.fillStyle = `rgba(0,0,0,${0.35 * state.alpha})`;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = state.alpha;
+  ctx.translate(W / 2, centreY);
+  ctx.scale(state.scale, state.scale);
+  ctx.translate(-W / 2, -centreY);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let size = W * 0.085;
+  let lines = [];
+  for (;;) {
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    lines = wrapText(ctx, text, W * 0.80);
+    if ((lines.length <= 3 && lines.length * size * 1.16 <= H * 0.34) ||
+        size <= W * 0.04) break;
+    size *= 0.9;
+  }
+  const lineH = size * 1.16;
+  const subSize = W * 0.034;
+  const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const padX = W * 0.055, padY = size * 0.55;
+  const boxW = Math.min(W - 64, Math.max(textW, W * 0.52) + padX * 2);
+  const boxH = lines.length * lineH + subSize * 2.4 + padY * 2;
+  const boxX = (W - boxW) / 2, boxY = centreY - boxH / 2;
+  if (cap.boxed) {
+    const [r, g, b] = hexRgb(cap.outlineColor);
+    ctx.fillStyle = `rgba(${r},${g},${b},0.88)`;
+  } else {
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+  }
+  ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 32); ctx.fill();
+  ctx.fillStyle = accent;
+  const ruleW = W * 0.22;
+  ctx.beginPath();
+  ctx.roundRect((W - ruleW) / 2, boxY + padY * 0.55, ruleW, 12, 6);
+  ctx.fill();
+  let y = boxY + padY + size * 0.25 + lineH / 2;
+  for (const line of lines) {
+    if (!cap.boxed) {
+      ctx.strokeStyle = cap.outlineColor;
+      ctx.lineWidth = Math.max(3, size * cap.outlineFrac);
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, W / 2, y);
+    }
+    ctx.fillStyle = cap.color;
+    ctx.fillText(line, W / 2, y);
+    y += lineH;
+  }
+  ctx.font = `600 ${subSize}px system-ui, sans-serif`;
+  ctx.fillStyle = cap.color;
+  ctx.globalAlpha = state.alpha * 0.8;
+  ctx.fillText("Thanks for watching", W / 2, y + subSize * 0.7);
+  ctx.restore();
+}
+
 // ---------- scene drawing ----------
 function hexRgb(hex) {
   const h = hex.replace("#", "");
@@ -801,7 +913,7 @@ function kenBurnsAt(index, t, sceneDuration) {
 
 function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
                    hookText = null, hookDuration = HOOK_SECONDS,
-                   alpha = 1, bare = false) {
+                   alpha = 1, bare = false, overlay = null) {
   const palette = style.palette;
   ctx.globalAlpha = alpha;
   // Ken Burns: move the scene picture (background + keyword);
@@ -947,6 +1059,21 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
       ctx.fill();
     }
   }
+
+  // Whole-video progress bar, and the follow card over the final
+  // scene's last seconds. overlay carries the recording clock:
+  // { elapsed, totalDuration, followText }.
+  if (overlay) {
+    ctx.globalAlpha = alpha;
+    if (index === total - 1) {
+      drawEndCard(ctx, W, H, overlay.followText,
+                  overlay.elapsed, overlay.totalDuration);
+    }
+    ctx.globalAlpha = alpha;
+    drawProgressBar(ctx, W, H,
+                    progressFraction(overlay.elapsed, overlay.totalDuration));
+  }
+  ctx.globalAlpha = 1;
 }
 
 // Draw the current scene, blended/pushed/zoomed over the previous
@@ -954,12 +1081,12 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
 // drawn bare (no captions or dots) so only its picture and keyword
 // carry over; the current scene's captions fade in as usual.
 function drawSceneWithTransition(ctx, W, H, scenes, durations, index, t,
-                                 hookText, hookDuration) {
+                                 hookText, hookDuration, overlay = null) {
   const transition = style.transition || DEFAULT_TRANSITION;
   const p = index > 0 ? transitionProgress(t, transition) : null;
   if (p === null) {
     drawScene(ctx, W, H, scenes[index], index, scenes.length, t,
-              durations[index], hookText, hookDuration);
+              durations[index], hookText, hookDuration, 1, false, overlay);
     return;
   }
   const drawPrev = () => drawScene(
@@ -967,7 +1094,7 @@ function drawSceneWithTransition(ctx, W, H, scenes, durations, index, t,
     durations[index - 1], durations[index - 1], null, hookDuration, 1, true);
   const drawCurrent = (alpha) => drawScene(
     ctx, W, H, scenes[index], index, scenes.length, t,
-    durations[index], hookText, hookDuration, alpha);
+    durations[index], hookText, hookDuration, alpha, false, overlay);
   if (transition.type === "slide") {
     const dir = transition.direction || 1;
     ctx.save(); ctx.translate(-dir * p * W, 0); drawPrev(); ctx.restore();
@@ -1310,6 +1437,7 @@ async function generate() {
       }
     }
     const hookText = deriveHook(script, $("hook").value, title);
+    const followText = deriveFollowText($("follow").value);
     const hookDuration = Math.min(HOOK_SECONDS, durations[0] || HOOK_SECONDS);
     const totalDuration = durations.reduce((a, b) => a + b, 0);
 
@@ -1373,7 +1501,9 @@ async function generate() {
         }
         drawSceneWithTransition(ctx, W, H, scenes, durations, index,
                                 Math.max(0, elapsed - acc),
-                                hookText, hookDuration);
+                                hookText, hookDuration,
+                                { elapsed: Math.max(0, elapsed),
+                                  totalDuration, followText });
         requestAnimationFrame(tick);
       };
       tick();
