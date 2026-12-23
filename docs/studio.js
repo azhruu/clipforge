@@ -911,6 +911,272 @@ function kenBurnsAt(index, t, sceneDuration) {
   };
 }
 
+// ---------- generated scene art ----------
+// Each scene gets original artwork generated from its keyword
+// instead of a plain gradient with random dots: the keyword picks
+// a motif (money -> rising bars and a coin, ocean -> waves and a
+// sail, space -> a ringed planet, and so on; anything else gets a
+// seeded abstract composition), and a hash of the keyword seeds
+// the details, so the same keyword always draws the same art and
+// different keywords never look alike. Colours come from the
+// sampled palette, and the art sits between the keyword above and
+// the captions below, inside the Ken Burns move. Pure canvas, no
+// model download and no paid API; the local diffusion backends on
+// the roadmap can later replace this behind the same draw call.
+const SCENE_ART_MOTIFS = [
+  ["finance", "money gold bank stock market price dollar rupee profit finance trading crypto bitcoin economy business sales revenue cost wealth invest"],
+  ["ocean", "ocean sea water river lake rain wave beach island ship boat fish swim"],
+  ["space", "space star planet moon earth sun sky universe galaxy astronaut rocket mars solar cosmic"],
+  ["nature", "nature mountain forest tree animal bird flower garden jungle lion dog cat horse elephant"],
+  ["city", "city building home house street road bridge town village school hospital office"],
+  ["health", "health heart body food diet exercise sleep doctor disease virus muscle"],
+  ["tech", "brain mind computer robot artificial intelligence technology science data internet phone software code machine learning"],
+  ["energy", "fire energy power light electric electricity flame heat burn fuel"],
+  ["time", "time clock day year history ancient future morning night today tomorrow century"],
+];
+function sceneArtFor(keywordText) {
+  const text = String(keywordText || "").toLowerCase();
+  const words = text.match(/[a-z]+/g) || [];
+  let motif = "abstract";
+  for (const [name, stems] of SCENE_ART_MOTIFS) {
+    const hit = stems.split(" ").some(stem =>
+      words.some(w => w === stem || (stem.length >= 4 && w.startsWith(stem))));
+    if (hit) { motif = name; break; }
+  }
+  // FNV-1a hash of the keyword: stable across runs and devices.
+  let seed = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    seed ^= text.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  return { motif, seed: (seed >>> 0) % 2147483646 + 1 };
+}
+
+function drawSceneArt(ctx, W, H, scene, index) {
+  const palette = style.palette;
+  const accent = palette[index % palette.length];
+  const accent2 = palette[(index + 1) % palette.length];
+  const art = sceneArtFor(keyword(scene));
+  const rng = seededRandom(art.seed);
+  const cx = W / 2, cy = H * 0.59;
+  const R = Math.min(W * 0.36, H * 0.22);
+  const lw = Math.max(3, R * 0.035);
+  ctx.save();
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  // Soft halo behind the motif so it reads as one picture.
+  const halo = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * 1.55);
+  halo.addColorStop(0, accent + "40"); halo.addColorStop(1, accent + "00");
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 1.55, 0, Math.PI * 2); ctx.fill();
+  const circle = (x, y, r, fill) => {
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill; ctx.fill();
+  };
+  const ring = (x, y, r, stroke, width) => {
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.strokeStyle = stroke; ctx.lineWidth = width || lw; ctx.stroke();
+  };
+  const line = (pts, stroke, width) => {
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = stroke; ctx.lineWidth = width || lw; ctx.stroke();
+  };
+
+  if (art.motif === "finance") {
+    const base = cy + R * 0.85, bw = R * 0.30, gap = R * 0.16;
+    const tops = [];
+    for (let i = 0; i < 5; i++) {
+      const h = R * (0.45 + i * 0.24 + rng() * 0.22);
+      const x = cx - (5 * bw + 4 * gap) / 2 + i * (bw + gap);
+      ctx.fillStyle = (i % 2 ? accent2 : accent) + "d9";
+      ctx.fillRect(x, base - h, bw, h);
+      tops.push([x + bw / 2, base - h - R * 0.10]);
+    }
+    line([[cx - R * 1.25, base], [cx + R * 1.25, base]], "rgba(255,255,255,0.65)");
+    line(tops, "#ffffff", lw * 1.2);
+    const [ax, ay] = tops[tops.length - 1];
+    line([[ax - R * 0.22, ay + R * 0.02], [ax, ay], [ax - R * 0.02, ay + R * 0.24]],
+         "#ffffff", lw * 1.2);
+    circle(cx + R * 0.95, cy - R * 0.85, R * 0.30, accent + "e6");
+    ring(cx + R * 0.95, cy - R * 0.85, R * 0.19, "rgba(255,255,255,0.85)");
+  } else if (art.motif === "ocean") {
+    circle(cx + R * 0.72, cy - R * 0.72, R * 0.30, accent2 + "e6");
+    // Sailboat: hull, mast and two sails above the waves.
+    const bx = cx - R * 0.25, by = cy + R * 0.18;
+    ctx.beginPath();
+    ctx.moveTo(bx - R * 0.55, by); ctx.lineTo(bx + R * 0.55, by);
+    ctx.lineTo(bx + R * 0.34, by + R * 0.30); ctx.lineTo(bx - R * 0.34, by + R * 0.30);
+    ctx.closePath(); ctx.fillStyle = accent + "e6"; ctx.fill();
+    line([[bx, by], [bx, by - R * 0.95]], "#ffffff");
+    ctx.beginPath();
+    ctx.moveTo(bx + R * 0.06, by - R * 0.92); ctx.lineTo(bx + R * 0.52, by - R * 0.08);
+    ctx.lineTo(bx + R * 0.06, by - R * 0.08); ctx.closePath();
+    ctx.fillStyle = "rgba(255,255,255,0.92)"; ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(bx - R * 0.06, by - R * 0.80); ctx.lineTo(bx - R * 0.42, by - R * 0.08);
+    ctx.lineTo(bx - R * 0.06, by - R * 0.08); ctx.closePath();
+    ctx.fillStyle = accent2 + "d9"; ctx.fill();
+    for (let row = 0; row < 4; row++) {
+      const pts = [], y0 = cy + R * (0.48 + row * 0.24), phase = rng() * 6.28;
+      for (let i = 0; i <= 24; i++) {
+        const x = cx - R * 1.3 + (i / 24) * R * 2.6;
+        pts.push([x, y0 + Math.sin(i / 24 * 6.28 * 2 + phase) * R * 0.07]);
+      }
+      line(pts, row % 2 ? accent2 + "cc" : "rgba(255,255,255,0.75)");
+    }
+  } else if (art.motif === "space") {
+    circle(cx, cy, R * 0.62, accent + "e6");
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + i * R * 0.26, R * 0.58, R * 0.16, 0, 0.15, Math.PI - 0.15);
+      ctx.strokeStyle = "rgba(255,255,255,0.45)"; ctx.lineWidth = lw; ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, R * 1.25, R * 0.34, -0.32, 0, Math.PI * 2);
+    ctx.strokeStyle = accent2 + "e6"; ctx.lineWidth = lw * 1.6; ctx.stroke();
+    const a = rng() * Math.PI * 2;
+    circle(cx + Math.cos(a) * R * 1.25, cy + Math.sin(a) * R * 0.34 - R * 0.18,
+           R * 0.14, "#ffffff");
+    for (let i = 0; i < 14; i++) {
+      circle(cx + (rng() - 0.5) * R * 2.7, cy + (rng() - 0.5) * R * 2.0,
+             1.5 + rng() * 2.5, `rgba(255,255,255,${0.4 + rng() * 0.6})`);
+    }
+  } else if (art.motif === "nature") {
+    circle(cx - R * 0.85, cy - R * 0.72, R * 0.28, accent2 + "e6");
+    const ridge = (base, peak, fill) => {
+      ctx.beginPath(); ctx.moveTo(cx - R * 1.35, base);
+      let x = cx - R * 1.35;
+      while (x < cx + R * 1.35) {
+        const step = R * (0.35 + rng() * 0.4);
+        ctx.lineTo(x + step / 2, base - peak * (0.55 + rng() * 0.7));
+        ctx.lineTo(x + step, base - peak * rng() * 0.25);
+        x += step;
+      }
+      ctx.lineTo(cx + R * 1.35, base); ctx.closePath();
+      ctx.fillStyle = fill; ctx.fill();
+    };
+    ridge(cy + R * 0.55, R * 1.05, accent + "80");
+    ridge(cy + R * 0.95, R * 0.80, accent + "d9");
+    for (let i = 0; i < 5; i++) {           // pine silhouettes
+      const x = cx - R * 1.05 + i * R * 0.52 + rng() * R * 0.15;
+      const y = cy + R * 0.98, h = R * (0.42 + rng() * 0.30);
+      ctx.beginPath();
+      ctx.moveTo(x, y - h); ctx.lineTo(x + R * 0.16, y - h * 0.25);
+      ctx.lineTo(x + R * 0.06, y - h * 0.25); ctx.lineTo(x + R * 0.06, y);
+      ctx.lineTo(x - R * 0.06, y); ctx.lineTo(x - R * 0.06, y - h * 0.25);
+      ctx.lineTo(x - R * 0.16, y - h * 0.25); ctx.closePath();
+      ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.fill();
+    }
+  } else if (art.motif === "city") {
+    circle(cx + R * 0.95, cy - R * 0.80, R * 0.22, "rgba(255,255,255,0.9)");
+    const base = cy + R * 0.95;
+    let x = cx - R * 1.3;
+    while (x < cx + R * 1.15) {
+      const bw = R * (0.26 + rng() * 0.24), bh = R * (0.7 + rng() * 1.15);
+      ctx.fillStyle = (rng() > 0.5 ? accent : accent2) + "d9";
+      ctx.fillRect(x, base - bh, bw, bh);
+      for (let wy = base - bh + R * 0.14; wy < base - R * 0.12; wy += R * 0.20) {
+        for (let wx = x + R * 0.07; wx < x + bw - R * 0.05; wx += R * 0.14) {
+          if (rng() > 0.45) {
+            ctx.fillStyle = `rgba(255,240,190,${0.55 + rng() * 0.45})`;
+            ctx.fillRect(wx, wy, R * 0.055, R * 0.085);
+          }
+        }
+      }
+      x += bw + R * 0.07;
+    }
+    line([[cx - R * 1.35, base], [cx + R * 1.35, base]], "rgba(255,255,255,0.65)");
+  } else if (art.motif === "health") {
+    const s = R * 0.95;                     // heart behind the pulse line
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + s * 0.78);
+    ctx.bezierCurveTo(cx - s * 1.25, cy - s * 0.05, cx - s * 0.72, cy - s * 1.05,
+                      cx, cy - s * 0.38);
+    ctx.bezierCurveTo(cx + s * 0.72, cy - s * 1.05, cx + s * 1.25, cy - s * 0.05,
+                      cx, cy + s * 0.78);
+    ctx.closePath(); ctx.fillStyle = accent + "d9"; ctx.fill();
+    const y = cy + R * 0.05;
+    line([[cx - R * 1.3, y], [cx - R * 0.55, y], [cx - R * 0.38, y - R * 0.34],
+          [cx - R * 0.16, y + R * 0.40], [cx + R * 0.02, y - R * 0.62],
+          [cx + R * 0.20, y], [cx + R * 1.3, y]], "#ffffff", lw * 1.3);
+  } else if (art.motif === "tech") {
+    const nodes = [];
+    for (let i = 0; i < 16; i++) {
+      const a = rng() * Math.PI * 2, d = Math.sqrt(rng());
+      nodes.push([cx + Math.cos(a) * d * R * 1.25, cy + Math.sin(a) * d * R * 0.92]);
+    }
+    nodes.push([cx, cy]);
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const dx = nodes[i][0] - nodes[j][0], dy = nodes[i][1] - nodes[j][1];
+        if (dx * dx + dy * dy < (R * 0.85) ** 2) {
+          line([nodes[i], nodes[j]], accent2 + "70", lw * 0.7);
+        }
+      }
+    }
+    nodes.forEach(([x, y], i) =>
+      circle(x, y, i === nodes.length - 1 ? R * 0.13 : R * (0.045 + rng() * 0.05),
+             i % 3 ? accent + "e6" : "#ffffff"));
+    ring(cx, cy, R * 0.30, "rgba(255,255,255,0.7)");
+  } else if (art.motif === "energy") {
+    for (let i = 0; i < 12; i++) {          // rays
+      const a = i / 12 * Math.PI * 2 + rng() * 0.12;
+      line([[cx + Math.cos(a) * R * 0.78, cy + Math.sin(a) * R * 0.78],
+            [cx + Math.cos(a) * R * (1.05 + rng() * 0.25),
+             cy + Math.sin(a) * R * (1.05 + rng() * 0.25)]],
+           accent2 + "cc", lw * 1.2);
+    }
+    const flame = (s, fill) => {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - s);
+      ctx.bezierCurveTo(cx + s * 0.72, cy - s * 0.25, cx + s * 0.58, cy + s * 0.55,
+                        cx, cy + s * 0.82);
+      ctx.bezierCurveTo(cx - s * 0.58, cy + s * 0.55, cx - s * 0.72, cy - s * 0.25,
+                        cx, cy - s);
+      ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+    };
+    flame(R * 0.85, accent + "e6");
+    flame(R * 0.52, accent2 + "e6");
+    flame(R * 0.26, "rgba(255,255,255,0.92)");
+  } else if (art.motif === "time") {
+    ring(cx, cy, R * 0.92, accent + "e6", lw * 2.2);
+    ring(cx, cy, R * 0.76, "rgba(255,255,255,0.55)");
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * Math.PI * 2, long = i % 3 === 0;
+      line([[cx + Math.cos(a) * R * (long ? 0.58 : 0.66),
+             cy + Math.sin(a) * R * (long ? 0.58 : 0.66)],
+            [cx + Math.cos(a) * R * 0.72, cy + Math.sin(a) * R * 0.72]],
+           "#ffffff", long ? lw * 1.2 : lw * 0.7);
+    }
+    const hourA = rng() * Math.PI * 2, minA = rng() * Math.PI * 2;
+    line([[cx, cy], [cx + Math.cos(hourA) * R * 0.42, cy + Math.sin(hourA) * R * 0.42]],
+         "#ffffff", lw * 1.8);
+    line([[cx, cy], [cx + Math.cos(minA) * R * 0.62, cy + Math.sin(minA) * R * 0.62]],
+         accent2, lw * 1.3);
+    circle(cx, cy, R * 0.07, "#ffffff");
+  } else {                                  // abstract, seeded by keyword
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * (0.35 + i * 0.20), rng() * 6.28, rng() * 3 + 2.5);
+      ctx.strokeStyle = (i % 2 ? accent2 : accent) + "b3";
+      ctx.lineWidth = lw * (1 + rng()); ctx.stroke();
+    }
+    for (let i = 0; i < 9; i++) {
+      const x = cx + (rng() - 0.5) * R * 2.4, y = cy + (rng() - 0.5) * R * 1.8;
+      const s = R * (0.10 + rng() * 0.22), fill = (i % 2 ? accent : accent2) + "d9";
+      if (i % 3 === 0) circle(x, y, s * 0.6, fill);
+      else if (i % 3 === 1) { ctx.fillStyle = fill; ctx.fillRect(x - s / 2, y - s / 2, s, s); }
+      else {
+        ctx.beginPath();
+        ctx.moveTo(x, y - s * 0.65); ctx.lineTo(x + s * 0.6, y + s * 0.5);
+        ctx.lineTo(x - s * 0.6, y + s * 0.5); ctx.closePath();
+        ctx.fillStyle = fill; ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
 function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
                    hookText = null, hookDuration = HOOK_SECONDS,
                    alpha = 1, bare = false, overlay = null) {
@@ -942,6 +1208,9 @@ function drawScene(ctx, W, H, scene, index, total, t, sceneDuration,
     ctx.fillStyle = `rgba(255,255,255,${0.15 + rng() * 0.45})`; ctx.fill();
   }
   ctx.restore();
+
+  // Generated artwork for this scene's keyword, over the gradient.
+  drawSceneArt(ctx, W, H, scene, index);
 
   // Keyword (held back while the hook card is up, then fades in)
   const fade = hookText && index === 0
