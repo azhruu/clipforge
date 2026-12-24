@@ -448,6 +448,134 @@ async function analyzeInspo(file) {
   };
 }
 
+// ---------- blending several inspirations ----------
+// One style profile from several analysed inspirations, so a
+// channel's look can be sampled from a handful of its videos
+// instead of whichever single one happened to be picked. Each
+// aspect blends the way it was measured: aspect ratio and
+// transition type by majority, scene pacing pooled over the total
+// runtime and cuts, the palette round-robin across videos (near-
+// duplicate colours merged, so every video contributes), caption
+// position/size/outline averaged over the videos where captions
+// were actually detected, and voice pitch by geometric mean (pitch
+// is heard on a log scale). Anything no video supplied falls back
+// to the same default a single analysis would have used.
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgbToHex([r, g, b]) {
+  return "#" + [r, g, b].map(v =>
+    Math.min(255, Math.max(0, Math.round(v))).toString(16).padStart(2, "0"))
+    .join("");
+}
+function averageColor(hexes) {
+  const rgbs = hexes.map(hexToRgb).filter(Boolean);
+  if (!rgbs.length) return null;
+  return rgbToHex([0, 1, 2].map(i =>
+    rgbs.reduce((sum, rgb) => sum + rgb[i], 0) / rgbs.length));
+}
+function majorityValue(values) {
+  const counts = new Map();
+  for (const v of values) counts.set(v, (counts.get(v) || 0) + 1);
+  let best = null, bestCount = 0;
+  for (const v of values) {           // first-seen wins ties
+    if (counts.get(v) > bestCount) { best = v; bestCount = counts.get(v); }
+  }
+  return best;
+}
+function blendStyleProfiles(profiles) {
+  const usable = (profiles || []).filter(Boolean);
+  if (!usable.length) return null;
+  if (usable.length === 1) return { ...usable[0], sources: 1 };
+
+  const duration = usable.reduce((sum, p) => sum + (p.duration || 0), 0);
+  const cuts = usable.reduce((sum, p) => sum + (p.cuts || 0), 0);
+  const scenes = usable.reduce((sum, p) => sum + (p.cuts || 0) + 1, 0);
+  const avgScene = duration > 0
+    ? Math.min(7, Math.max(2.5, duration / scenes))
+    : usable.reduce((sum, p) => sum + p.avgScene, 0) / usable.length;
+
+  // Palette: take each video's colours in rank order, one video at
+  // a time, skipping anything close to a colour already picked.
+  const palette = [];
+  const maxRank = Math.max(...usable.map(p => (p.palette || []).length));
+  for (let rank = 0; rank < maxRank && palette.length < 5; rank++) {
+    for (const p of usable) {
+      const colour = (p.palette || [])[rank];
+      if (!colour || palette.length >= 5) continue;
+      const rgb = hexToRgb(colour);
+      const near = rgb && palette.some(picked => {
+        const other = hexToRgb(picked);
+        return other && Math.hypot(rgb[0] - other[0], rgb[1] - other[1],
+                                   rgb[2] - other[2]) < 48;
+      });
+      if (!near) palette.push(colour);
+    }
+  }
+
+  const captions = usable.map(p => p.caption)
+    .filter(c => c && c.sampled);
+  const mean = (values) =>
+    values.reduce((sum, v) => sum + v, 0) / values.length;
+  const highlights = captions.map(c => c.highlight).filter(Boolean);
+  const caption = captions.length ? {
+    y: mean(captions.map(c => c.y)),
+    sizeFrac: mean(captions.map(c => c.sizeFrac)),
+    color: averageColor(captions.map(c => c.color)) || DEFAULT_CAPTION.color,
+    outlineColor: averageColor(captions.map(c => c.outlineColor)) ||
+      DEFAULT_CAPTION.outlineColor,
+    outlineFrac: mean(captions.map(c => c.outlineFrac)),
+    boxed: captions.filter(c => c.boxed).length * 2 >= captions.length,
+    highlight: highlights.length ? majorityValue(highlights) : null,
+    sampled: true,
+  } : DEFAULT_CAPTION;
+
+  const transitions = usable.map(p => p.transition)
+    .filter(t => t && t.sampled);
+  let transition = DEFAULT_TRANSITION;
+  if (transitions.length) {
+    const type = majorityValue(transitions.map(t => t.type));
+    const winners = transitions.filter(t => t.type === type);
+    const durations = winners.map(t => t.duration).sort((a, b) => a - b);
+    transition = {
+      type,
+      duration: type === "cut" ? 0
+        : durations[Math.floor(durations.length / 2)],
+      direction: type === "slide"
+        ? majorityValue(winners.map(t => t.direction || 1)) : 1,
+      sampled: true,
+    };
+  }
+
+  const voices = usable.map(p => p.voice).filter(v => v && v.pitchHz);
+  let voice = null;
+  if (voices.length) {
+    const pitchHz = Math.round(Math.exp(
+      mean(voices.map(v => Math.log(v.pitchHz)))));
+    const rates = voices.map(v => v.wordsPerMinute).filter(Boolean);
+    const wordsPerMinute = rates.length ? Math.round(mean(rates)) : null;
+    const picked = pickClosestVoice(pitchHz);
+    voice = { pitchHz, wordsPerMinute, voiceId: picked.id,
+              voiceLabel: picked.label,
+              speed: speedForRate(wordsPerMinute), sampled: true };
+  }
+
+  return {
+    aspect: majorityValue(usable.map(p => p.aspect)),
+    duration: Math.round(duration * 10) / 10,
+    cuts,
+    avgScene,
+    palette: palette.length ? palette : DEFAULT_PALETTE,
+    caption,
+    transition,
+    voice,
+    sources: usable.length,
+  };
+}
+
 // ---------- voice character matching ----------
 // The inspiration's narrator is characterised from its audio track:
 // median fundamental pitch by autocorrelation over voiced frames,
@@ -1897,16 +2025,33 @@ function rewriteSlightly(text) {
 
 // ---------- wiring ----------
 $("analyzeBtn").addEventListener("click", async () => {
-  const file = $("inspo").files[0];
-  if (!file) { $("styleStatus").textContent = "Pick a video first."; return; }
-  $("styleStatus").textContent = "Analysing…";
+  const files = [...$("inspo").files];
+  if (!files.length) {
+    $("styleStatus").textContent = "Pick a video first."; return;
+  }
+  $("analyzeBtn").disabled = true;
   try {
-    style = await analyzeInspo(file);
+    // Analyse each inspiration in turn, then blend them into one
+    // profile; a video that cannot be read is skipped, not fatal,
+    // as long as at least one analysed cleanly.
+    const profiles = [];
+    for (let i = 0; i < files.length; i++) {
+      $("styleStatus").textContent = files.length > 1
+        ? `Analysing ${i + 1} of ${files.length}: ${files[i].name}…`
+        : "Analysing…";
+      try { profiles.push(await analyzeInspo(files[i])); } catch { /* skip */ }
+    }
+    if (!profiles.length) throw new Error("No video could be analysed.");
+    style = blendStyleProfiles(profiles);
     $("format").value = style.aspect;
     if (style.voice) $("voice").value = style.voice.voiceId;
-    $("styleStatus").textContent = "";
+    $("styleStatus").textContent = profiles.length < files.length
+      ? `${files.length - profiles.length} video(s) could not be read and were skipped.`
+      : "";
     $("styleChips").innerHTML =
-      [`Aspect ${style.aspect}`, `${style.duration}s`, `${style.cuts} cuts`,
+      [...(style.sources > 1
+          ? [`Blended from ${style.sources} videos`] : []),
+       `Aspect ${style.aspect}`, `${style.duration}s`, `${style.cuts} cuts`,
        `~${style.avgScene.toFixed(1)}s per scene`,
        style.transition && style.transition.sampled
          ? (style.transition.type === "cut"
@@ -1929,7 +2074,11 @@ $("analyzeBtn").addEventListener("click", async () => {
          `<span class="swatch" style="background:${c}"></span>${c}`)]
       .map(t => `<span class="chip">${t}</span>`).join("");
   } catch (e) {
-    $("styleStatus").textContent = "Could not analyse that video.";
+    $("styleStatus").textContent = files.length > 1
+      ? "Could not analyse those videos."
+      : "Could not analyse that video.";
+  } finally {
+    $("analyzeBtn").disabled = false;
   }
 });
 $("format").addEventListener("change", (e) => { style.aspect = e.target.value; });
