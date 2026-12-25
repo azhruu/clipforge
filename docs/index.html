@@ -37,6 +37,12 @@
   .chip{background:#21262d;border-radius:999px;padding:4px 12px;font-size:13px}
   .swatch{display:inline-block;width:14px;height:14px;border-radius:4px;
           vertical-align:-2px;margin-right:5px}
+  .presetApply,.presetDelete{background:none;border:0;color:var(--text);
+    font:inherit;cursor:pointer;padding:0}
+  .presetApply{font-weight:600}
+  .presetApply:hover{color:var(--accent)}
+  .presetDelete{color:var(--muted);margin-left:8px}
+  .presetDelete:hover{color:var(--text)}
   #stage{width:min(270px,70vw);aspect-ratio:9/16;background:#000;
          border-radius:12px;display:block;margin:14px auto 0}
   video{width:min(360px,85vw);border-radius:12px;background:#000;display:block;margin:0 auto}
@@ -77,6 +83,19 @@
     <button class="ghost" id="extractBtn">🎙 Extract script from video</button>
     <span id="styleStatus"></span>
     <div class="chips" id="styleChips"></div>
+    <div style="margin-top:16px;border-top:1px solid var(--border);padding-top:14px">
+      <p style="margin:0 0 12px"><strong>Saved style presets</strong>
+      <span style="color:var(--muted)">— save the analysed style under a
+      name and reapply it in one click for the next video, no
+      re-analysis needed. Presets (aspect, palette, pacing, captions,
+      transitions, voice) are stored only in this browser.</span></p>
+      <div class="row">
+        <input id="presetName" maxlength="48"
+          placeholder="Preset name — e.g. My channel look">
+        <button class="ghost" id="savePresetBtn" style="align-self:start">💾 Save current style as preset</button>
+      </div>
+      <div class="chips" id="presetList" style="margin-top:0"></div>
+    </div>
   </section>
 
   <section>
@@ -164,7 +183,8 @@
       <p>Drop in a video you like — or several. ClipForge reads aspect ratio,
       scene pacing, colour palette, caption style, transitions and the
       narrator's pitch and pace, blends them into one profile, then
-      styles your video to match.</p></div>
+      styles your video to match. Save it as a named preset and
+      reapply it in one click next time.</p></div>
     <div class="card"><h3>🗣️ AI voice in your browser</h3>
       <p>The Kokoro voice model runs on your device. No credits, no limits,
       nothing uploaded anywhere.</p></div>
@@ -196,6 +216,6 @@ python3 -m venv .venv
   <footer>ClipForge by <a href="https://github.com/azhruu">Azhar Ali</a> ·
   MIT licensed · <a href="https://github.com/azhruu/clipforge">Source on GitHub</a></footer>
 </main>
-<script type="module" src="studio.js?v=15"></script>
+<script type="module" src="studio.js?v=16"></script>
 </body>
 </html>

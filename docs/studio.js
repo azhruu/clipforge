@@ -576,6 +576,196 @@ function blendStyleProfiles(profiles) {
   };
 }
 
+// ---------- saved style presets ----------
+// An analysed (or blended) style profile can be saved under a
+// name in this browser's localStorage and reapplied in one
+// click, so a channel's look does not need re-analysing for
+// every video. Only the profile numbers/colours are stored --
+// never the inspiration video or script. Anything read back is
+// re-validated field by field (sanitizeStyleProfile), so a
+// corrupted or hand-edited entry degrades to defaults instead
+// of breaking generation.
+const PRESET_STORAGE_KEY = "clipforge.stylePresets.v1";
+const MAX_STYLE_PRESETS = 20;
+let styleAnalysed = false;   // true once a real profile is in use
+
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+function cleanHex(value, fallback) {
+  return /^#[0-9a-f]{6}$/i.test(value || "")
+    ? value.toLowerCase() : fallback;
+}
+function sanitizeStyleProfile(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const palette = (Array.isArray(raw.palette) ? raw.palette : [])
+    .map(c => cleanHex(c, null)).filter(Boolean).slice(0, 5);
+  const cap = raw.caption && typeof raw.caption === "object"
+    ? raw.caption : {};
+  const tr = raw.transition && typeof raw.transition === "object"
+    ? raw.transition : {};
+  const transitionType = ["fade", "slide", "zoom", "cut"].includes(tr.type)
+    ? tr.type : DEFAULT_TRANSITION.type;
+  let voice = null;
+  if (raw.voice && Number.isFinite(Number(raw.voice.pitchHz))) {
+    voice = {
+      pitchHz: Math.round(clampNumber(raw.voice.pitchHz, 50, 500, 150)),
+      wordsPerMinute: raw.voice.wordsPerMinute
+        ? Math.round(clampNumber(raw.voice.wordsPerMinute, 60, 300, 156))
+        : null,
+      voiceId: /^[a-z]{2}_[a-z]+$/.test(raw.voice.voiceId || "")
+        ? raw.voice.voiceId : null,
+      voiceLabel: String(raw.voice.voiceLabel || "matched voice")
+        .slice(0, 60),
+      speed: clampNumber(raw.voice.speed, 0.85, 1.15, 1),
+      sampled: true,
+    };
+  }
+  return {
+    aspect: ["9:16", "16:9", "1:1"].includes(raw.aspect)
+      ? raw.aspect : "9:16",
+    duration: Number.isFinite(Number(raw.duration))
+      ? Math.max(0, Number(raw.duration)) : null,
+    cuts: Number.isFinite(Number(raw.cuts))
+      ? Math.max(0, Math.round(Number(raw.cuts))) : null,
+    avgScene: clampNumber(raw.avgScene, 2.5, 7, 4.0),
+    palette: palette.length ? palette : DEFAULT_PALETTE.slice(),
+    caption: {
+      y: clampNumber(cap.y, 0.05, 0.98, DEFAULT_CAPTION.y),
+      sizeFrac: clampNumber(cap.sizeFrac, 0.02, 0.12,
+                            DEFAULT_CAPTION.sizeFrac),
+      color: cleanHex(cap.color, DEFAULT_CAPTION.color),
+      outlineColor: cleanHex(cap.outlineColor,
+                             DEFAULT_CAPTION.outlineColor),
+      outlineFrac: clampNumber(cap.outlineFrac, 0, 0.3,
+                               DEFAULT_CAPTION.outlineFrac),
+      boxed: Boolean(cap.boxed),
+      highlight: cleanHex(cap.highlight, null),
+      sampled: Boolean(cap.sampled),
+    },
+    transition: {
+      type: transitionType,
+      duration: transitionType === "cut" ? 0
+        : clampNumber(tr.duration, 0.05, 1.5, DEFAULT_TRANSITION.duration),
+      direction: Number(tr.direction) < 0 ? -1 : 1,
+      sampled: Boolean(tr.sampled),
+    },
+    voice,
+    sources: Math.max(1, Math.round(clampNumber(raw.sources, 1, 50, 1))),
+  };
+}
+function cleanPresetName(name) {
+  return String(name || "").replace(/\s+/g, " ").trim().slice(0, 48);
+}
+function parseStylePresets(json) {
+  let parsed;
+  try { parsed = JSON.parse(json); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set(), presets = [];
+  for (const entry of parsed) {
+    const name = cleanPresetName(entry && entry.name);
+    const profile = entry && sanitizeStyleProfile(entry.style);
+    if (!name || !profile || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    presets.push({ name, savedAt: String(entry.savedAt || ""),
+                   style: profile });
+    if (presets.length >= MAX_STYLE_PRESETS) break;
+  }
+  return presets;
+}
+function upsertStylePreset(presets, name, profile, savedAt) {
+  const cleanName = cleanPresetName(name);
+  const cleanProfile = sanitizeStyleProfile(profile);
+  if (!cleanName || !cleanProfile) return presets.slice();
+  return [{ name: cleanName, savedAt: savedAt || "", style: cleanProfile },
+          ...presets.filter(p =>
+            p.name.toLowerCase() !== cleanName.toLowerCase())]
+    .slice(0, MAX_STYLE_PRESETS);
+}
+function removeStylePreset(presets, name) {
+  const target = cleanPresetName(name).toLowerCase();
+  return presets.filter(p => p.name.toLowerCase() !== target);
+}
+function loadStylePresets() {
+  try { return parseStylePresets(localStorage.getItem(PRESET_STORAGE_KEY)); }
+  catch { return []; }
+}
+function storeStylePresets(presets) {
+  try {
+    localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(presets));
+    return true;
+  } catch { return false; }
+}
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+       "'": "&#39;" }[c]));
+}
+function renderStyleChips() {
+  const chips = [
+    ...(style.presetName ? [`Preset: ${style.presetName}`] : []),
+    ...(style.sources > 1 ? [`Blended from ${style.sources} videos`] : []),
+    `Aspect ${style.aspect}`,
+    ...(style.duration ? [`${style.duration}s`] : []),
+    ...(style.cuts !== null && style.cuts !== undefined
+        ? [`${style.cuts} cuts`] : []),
+    `~${style.avgScene.toFixed(1)}s per scene`,
+    style.transition && style.transition.sampled
+      ? (style.transition.type === "cut"
+           ? "Transitions: hard cuts"
+           : `Transitions: ${style.transition.type} ` +
+             `~${style.transition.duration.toFixed(1)}s`)
+      : "Transitions: fade (default)",
+    style.caption.sampled
+      ? `Captions ~${Math.round(style.caption.y * 100)}% down \u00b7 ` +
+        `${style.caption.color} on ${style.caption.outlineColor}` +
+        (style.caption.boxed ? " (boxed)" : " (outlined)")
+      : "Captions: default style (none detected)",
+    style.voice
+      ? `Voice ~${style.voice.pitchHz} Hz` +
+        (style.voice.wordsPerMinute
+           ? ` \u00b7 ~${style.voice.wordsPerMinute} wpm` : "") +
+        ` \u2192 ${style.voice.voiceLabel} at ${style.voice.speed}\u00d7`
+      : "Voice: your selection (none detected)",
+  ];
+  $("styleChips").innerHTML =
+    chips.map(t => `<span class="chip">${escapeHtml(t)}</span>`).join("") +
+    style.palette.map(c => {
+      const colour = cleanHex(c, "#000000");
+      return `<span class="chip"><span class="swatch" ` +
+        `style="background:${colour}"></span>${colour}</span>`;
+    }).join("");
+}
+function renderStylePresets() {
+  const presets = loadStylePresets();
+  $("presetList").innerHTML = presets.length
+    ? presets.map((preset, i) =>
+        `<span class="chip"><button type="button" class="presetApply" ` +
+        `data-preset-apply="${i}" title="Apply this preset">` +
+        `${escapeHtml(preset.name)}</button>` +
+        `<button type="button" class="presetDelete" ` +
+        `data-preset-delete="${i}" ` +
+        `aria-label="Delete preset ${escapeHtml(preset.name)}" ` +
+        `title="Delete this preset">\u00d7</button></span>`).join("")
+    : `<span style="color:var(--muted);font-size:14px">` +
+      `No saved presets yet.</span>`;
+}
+function applyStylePreset(preset) {
+  const profile = preset && sanitizeStyleProfile(preset.style);
+  if (!profile) return false;
+  style = { ...profile, presetName: cleanPresetName(preset.name) };
+  styleAnalysed = true;
+  $("format").value = style.aspect;
+  if (style.voice && style.voice.voiceId &&
+      [...$("voice").options].some(o => o.value === style.voice.voiceId))
+    $("voice").value = style.voice.voiceId;
+  renderStyleChips();
+  $("styleStatus").textContent =
+    `Preset "${style.presetName}" applied \u2014 ready to generate.`;
+  return true;
+}
+
 // ---------- voice character matching ----------
 // The inspiration's narrator is characterised from its audio track:
 // median fundamental pitch by autocorrelation over voiced frames,
@@ -2048,31 +2238,8 @@ $("analyzeBtn").addEventListener("click", async () => {
     $("styleStatus").textContent = profiles.length < files.length
       ? `${files.length - profiles.length} video(s) could not be read and were skipped.`
       : "";
-    $("styleChips").innerHTML =
-      [...(style.sources > 1
-          ? [`Blended from ${style.sources} videos`] : []),
-       `Aspect ${style.aspect}`, `${style.duration}s`, `${style.cuts} cuts`,
-       `~${style.avgScene.toFixed(1)}s per scene`,
-       style.transition && style.transition.sampled
-         ? (style.transition.type === "cut"
-              ? "Transitions: hard cuts"
-              : `Transitions: ${style.transition.type} ` +
-                `~${style.transition.duration.toFixed(1)}s`)
-         : "Transitions: fade (default)",
-       style.caption.sampled
-         ? `Captions ~${Math.round(style.caption.y * 100)}% down · ` +
-           `${style.caption.color} on ${style.caption.outlineColor}` +
-           (style.caption.boxed ? " (boxed)" : " (outlined)")
-         : "Captions: default style (none detected)",
-       style.voice
-         ? `Voice ~${style.voice.pitchHz} Hz` +
-           (style.voice.wordsPerMinute
-              ? ` · ~${style.voice.wordsPerMinute} wpm` : "") +
-           ` → ${style.voice.voiceLabel} at ${style.voice.speed}×`
-         : "Voice: your selection (none detected)",
-       ...style.palette.map(c =>
-         `<span class="swatch" style="background:${c}"></span>${c}`)]
-      .map(t => `<span class="chip">${t}</span>`).join("");
+    styleAnalysed = true;
+    renderStyleChips();
   } catch (e) {
     $("styleStatus").textContent = files.length > 1
       ? "Could not analyse those videos."
@@ -2082,6 +2249,49 @@ $("analyzeBtn").addEventListener("click", async () => {
   }
 });
 $("format").addEventListener("change", (e) => { style.aspect = e.target.value; });
+$("savePresetBtn").addEventListener("click", () => {
+  if (!styleAnalysed) {
+    $("styleStatus").textContent =
+      "Analyse an inspiration video first, then save its style as a preset.";
+    return;
+  }
+  const existing = loadStylePresets();
+  let name = cleanPresetName($("presetName").value);
+  if (!name) {
+    let n = existing.length + 1;
+    while (existing.some(p => p.name.toLowerCase() === `my style ${n}`)) n++;
+    name = `My style ${n}`;
+  }
+  const presets = upsertStylePreset(existing, name, style,
+                                    new Date().toISOString());
+  if (!storeStylePresets(presets)) {
+    $("styleStatus").textContent =
+      "Could not save the preset \u2014 browser storage is unavailable.";
+    return;
+  }
+  $("presetName").value = "";
+  renderStylePresets();
+  $("styleStatus").textContent =
+    `Saved preset "${name}" \u2014 click it any time to reapply in one click.`;
+});
+$("presetName").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("savePresetBtn").click();
+});
+$("presetList").addEventListener("click", (e) => {
+  const presets = loadStylePresets();
+  const deleteBtn = e.target.closest("[data-preset-delete]");
+  const applyBtn = e.target.closest("[data-preset-apply]");
+  if (deleteBtn) {
+    const preset = presets[Number(deleteBtn.dataset.presetDelete)];
+    if (!preset) return;
+    storeStylePresets(removeStylePreset(presets, preset.name));
+    renderStylePresets();
+    $("styleStatus").textContent = `Deleted preset "${preset.name}".`;
+  } else if (applyBtn) {
+    applyStylePreset(presets[Number(applyBtn.dataset.presetApply)]);
+  }
+});
+renderStylePresets();
 $("script").addEventListener("input", (e) => {
   const words = e.target.value.trim().split(/\s+/).filter(Boolean).length;
   $("wordCount").textContent =

@@ -27,7 +27,7 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] Progress bar and end-screen follow card
 - [x] Scene imagery: generated art per keyword instead of plain gradient
 - [x] Multiple inspiration videos blended into one style profile
-- [ ] Saved style presets (one click reapply)
+- [x] Saved style presets (one click reapply)
 - [ ] Thumbnail generator matching the video style
 - [ ] Title, description and hashtag suggestions from the script
 - [ ] Stronger rewrite with a local LLM (full paraphrase, same meaning)
