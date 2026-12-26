@@ -1705,6 +1705,168 @@ function drawSceneWithTransition(ctx, W, H, scenes, durations, index, t,
 }
 
 
+
+// ---------- thumbnail generator ----------
+// A matching thumbnail from the same ingredients as the video:
+// the sampled palette gradient, the generated scene art for the
+// opening scene's keyword, the hook/title text in the sampled
+// caption colours (boxed or outlined, highlight accent rule), and
+// a keyword chip. Sized to the chosen format -- 1280x720 for
+// 16:9 (YouTube's recommended thumbnail size), 1080x1920 for
+// Shorts, 1080x1080 square -- and downloadable as a PNG, so the
+// upload's cover looks like the video instead of a random frame.
+// Pure canvas, no model download; regenerate after changing the
+// title, hook, script, format or style.
+// [pure:thumbnail]
+function thumbnailSpec(aspect) {
+  if (aspect === "16:9") return { width: 1280, height: 720 };
+  if (aspect === "1:1") return { width: 1080, height: 1080 };
+  return { width: 1080, height: 1920 };
+}
+function thumbnailFilename(title) {
+  const slug = String(title || "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return `${slug || "clipforge"}-thumbnail.png`;
+}
+// Readable text colour on a filled accent: near-black on bright
+// accents (amber, cyan, yellow), white on dark ones (blue,
+// purple, pink). The 140 luminance cut sits between those groups
+// in the default palette, so the chip text always contrasts.
+function contrastTextOn(hex) {
+  const h = String(hex || "").replace("#", "");
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) || 0);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 140 ? "#111111" : "#ffffff";
+}
+// [/pure:thumbnail]
+function drawThumbnail(ctx, W, H, text, sceneText) {
+  const palette = style.palette;
+  const cap = style.caption || DEFAULT_CAPTION;
+  const accent = cap.highlight || palette[0];
+  const landscape = W > H;
+  // Same palette gradient and seeded starfield as a scene.
+  const grad = ctx.createLinearGradient(0, 0, W * 0.3, H);
+  grad.addColorStop(0, scaled(palette[0], 0.55));
+  grad.addColorStop(1, scaled(palette[1 % palette.length], 0.30));
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+  const rng = seededRandom(sceneArtFor(keyword(sceneText)).seed);
+  for (let i = 0; i < 7; i++) {
+    ctx.beginPath();
+    ctx.arc(rng() * W, rng() * H, 90 + rng() * 250, 0, Math.PI * 2);
+    ctx.fillStyle = palette[0] + "1a"; ctx.fill();
+  }
+  for (let i = 0; i < 90; i++) {
+    ctx.beginPath();
+    ctx.arc(rng() * W, rng() * H, 1 + rng() * 2.2, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255,255,255,${0.15 + rng() * 0.45})`; ctx.fill();
+  }
+  // The opening scene's generated artwork, in the sampled palette.
+  drawSceneArt(ctx, W, H, sceneText, 0);
+
+  // Big hook/title text in a hook-card panel across the top.
+  ctx.save();
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let size = landscape ? W * 0.072 : W * 0.115;
+  let lines = [];
+  for (;;) {
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    lines = wrapText(ctx, text, W * 0.84);
+    if ((lines.length <= 3 && lines.length * size * 1.16 <= H * 0.36) ||
+        size <= W * 0.04) break;
+    size *= 0.9;
+  }
+  const lineH = size * 1.16;
+  const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const padX = W * 0.05, padY = size * 0.55;
+  const boxW = Math.min(W - 64, textW + padX * 2);
+  const boxH = lines.length * lineH + padY * 2 + size * 0.35;
+  const boxX = (W - boxW) / 2, boxY = H * (landscape ? 0.07 : 0.055);
+  if (cap.boxed) {
+    const [r, g, b] = hexRgb(cap.outlineColor);
+    ctx.fillStyle = `rgba(${r},${g},${b},0.85)`;
+  } else {
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+  }
+  ctx.beginPath(); ctx.roundRect(boxX, boxY, boxW, boxH, 32); ctx.fill();
+  ctx.fillStyle = accent;
+  const ruleW = W * 0.22;
+  ctx.beginPath();
+  ctx.roundRect((W - ruleW) / 2, boxY + padY * 0.55, ruleW, 12, 6);
+  ctx.fill();
+  let y = boxY + padY + size * 0.35 + lineH / 2;
+  for (const line of lines) {
+    if (!cap.boxed) {
+      ctx.strokeStyle = cap.outlineColor;
+      ctx.lineWidth = Math.max(3, size * cap.outlineFrac);
+      ctx.lineJoin = "round";
+      ctx.strokeText(line, W / 2, y);
+    }
+    ctx.fillStyle = cap.color;
+    ctx.fillText(line, W / 2, y);
+    y += lineH;
+  }
+  ctx.restore();
+
+  // Keyword chip along the bottom, in the accent colour.
+  const chipText = keyword(sceneText);
+  ctx.save();
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let chipSize = Math.min(W, H) * 0.045;
+  ctx.font = `800 ${chipSize}px system-ui, sans-serif`;
+  while (ctx.measureText(chipText).width > W * 0.8 && chipSize > 18) {
+    chipSize *= 0.9;
+    ctx.font = `800 ${chipSize}px system-ui, sans-serif`;
+  }
+  const chipW = ctx.measureText(chipText).width + chipSize * 1.6;
+  const chipH = chipSize * 1.9;
+  const chipX = (W - chipW) / 2, chipY = H * 0.94 - chipH;
+  ctx.fillStyle = accent;
+  ctx.beginPath(); ctx.roundRect(chipX, chipY, chipW, chipH, chipH / 2); ctx.fill();
+  ctx.fillStyle = contrastTextOn(accent);
+  ctx.fillText(chipText, W / 2, chipY + chipH / 2 + 2);
+  ctx.restore();
+
+  // Thin accent frame so the cover reads as one designed piece.
+  ctx.save();
+  ctx.strokeStyle = accent + "cc";
+  ctx.lineWidth = Math.max(6, W * 0.006);
+  ctx.strokeRect(ctx.lineWidth / 2, ctx.lineWidth / 2,
+                 W - ctx.lineWidth, H - ctx.lineWidth);
+  ctx.restore();
+}
+let thumbnailUrl = null;
+function makeThumbnail() {
+  const script = $("script").value.trim();
+  const hook = $("hook").value.trim();
+  const title = $("title").value.trim();
+  const named = title && !/^(my short|clipforge video)$/i.test(title);
+  if (!script && !hook && !named) {
+    $("thumbStatus").textContent =
+      "Add a title, hook text or script first, then make the thumbnail.";
+    return false;
+  }
+  const text = deriveHook(script, hook, title);
+  const sceneText = script
+    ? splitScenes(script, style.avgScene)[0] : (hook || title);
+  const { width, height } = thumbnailSpec(style.aspect);
+  const canvas = $("thumbCanvas");
+  canvas.width = width; canvas.height = height;
+  drawThumbnail(canvas.getContext("2d"), width, height, text, sceneText);
+  canvas.hidden = false;
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    if (thumbnailUrl) URL.revokeObjectURL(thumbnailUrl);
+    thumbnailUrl = URL.createObjectURL(blob);
+    const dl = $("thumbDownload");
+    dl.href = thumbnailUrl;
+    dl.download = thumbnailFilename(named ? title : text);
+    dl.hidden = false;
+  }, "image/png");
+  $("thumbStatus").textContent =
+    `Thumbnail ready — ${width}\u00d7${height} PNG in your video's style. ` +
+    "Regenerate after changing the title, format or style.";
+  return true;
+}
+
 // ---------- background music with auto-ducking ----------
 // Music sits under the narration: it swells in the pauses between
 // scenes and ducks down while the voice is speaking, with smooth
@@ -2111,7 +2273,8 @@ async function generate() {
     $("meta").textContent =
       `· ${Math.round(totalDuration)}s · ${scenes.length} scenes · ${W}×${H} · ${(blob.size / 1048576).toFixed(1)} MB`;
     $("result").hidden = false;
-    status("Done — preview below, download when ready.");
+    makeThumbnail();
+    status("Done — preview and matching thumbnail below, download when ready.");
   } catch (e) {
     console.error(e);
     status("Error: " + (e.message || e));
@@ -2304,6 +2467,7 @@ $("sfx").addEventListener("change", (e) => {
   $("sfxVolume").disabled = e.target.value === "off";
 });
 $("genBtn").addEventListener("click", generate);
+$("thumbBtn").addEventListener("click", makeThumbnail);
 $("extractBtn").addEventListener("click", async () => {
   const file = $("inspo").files[0];
   if (!file) { $("styleStatus").textContent = "Pick a video first."; return; }
