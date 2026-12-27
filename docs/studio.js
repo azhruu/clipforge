@@ -1867,6 +1867,152 @@ function makeThumbnail() {
   return true;
 }
 
+// ---------- title, description and hashtag suggestions ----------
+// Upload-ready metadata worked out from the script itself, so the
+// finished video does not sit waiting on a title. Keywords are the
+// script's most repeated content words (stopwords removed, ties
+// broken by first appearance); titles are the creator's own hook
+// or opening line, shortened to a readable length, plus a plain
+// keyword template as a third option -- nothing is invented about
+// what the video claims. The description leads with the opening
+// sentences, lists the keywords it covers, adds the follow text
+// when given, and ends with the hashtags (top keywords, plus
+// #Shorts for vertical video). Pure text work: no model, no API.
+// [pure:metadata]
+const METADATA_STOPWORDS = new Set(("about above after again against all " +
+  "also and any another are because been before being below beneath " +
+  "beside between beyond both but can " +
+  "channel could does doing down during each few first follow for from " +
+  "every further get gets got had has have here how into just like made " +
+  "make " +
+  "makes many more most much now only other our out over own really same " +
+  "should so some subscribe such than that the their them then there " +
+  "these they this those through today too under until upon very video " +
+  "watch within " +
+  "watching way ways what when where which while who why will with " +
+  "without would you your yours").split(" "));
+
+function metadataSentences(script) {
+  return String(script || "").replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/).map(x => x.trim()).filter(Boolean);
+}
+
+function metadataKeywords(script, max = 8) {
+  const counts = new Map();
+  const words = String(script || "").toLowerCase().match(/[a-z]+/g) || [];
+  words.forEach((word, i) => {
+    if (METADATA_STOPWORDS.has(word)) return;
+    const entry = counts.get(word) || { word, count: 0, first: i };
+    entry.count++;
+    counts.set(word, entry);
+  });
+  return [...counts.values()]
+    .filter(e => e.word.length >= 4 || (e.word.length === 3 && e.count >= 2))
+    .sort((a, b) => b.count - a.count || a.first - b.first)
+    .slice(0, max)
+    .map(e => e.word);
+}
+
+function shortenTitle(text, maxChars = 70) {
+  let out = String(text || "").replace(/\s+/g, " ").trim();
+  if (out.length > maxChars) {
+    out = out.slice(0, maxChars).replace(/\s+\S*$/, "").trim();
+  }
+  return out.replace(/[.,;:]+$/, "");
+}
+
+function suggestMetadata(script, options = {}) {
+  const sentences = metadataSentences(script);
+  const keywords = metadataKeywords(script);
+  const hook = shortenTitle(options.hook || "");
+  if (!sentences.length && !hook) {
+    return { titles: [], description: "", hashtags: [], keywords: [] };
+  }
+  const capitalise = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+  const candidates = [];
+  if (hook) candidates.push(hook);
+  if (sentences.length) candidates.push(shortenTitle(sentences[0]));
+  if (keywords.length) {
+    candidates.push(`${capitalise(keywords[0])}, Explained`);
+  }
+  if (keywords.length > 1) {
+    candidates.push(
+      `Understanding ${capitalise(keywords[0])} and ${capitalise(keywords[1])}`);
+  }
+  const seen = new Set();
+  const titles = candidates.filter(t => {
+    const key = t.toLowerCase();
+    if (!t || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 3);
+
+  const hashtags = [];
+  if (options.format === "9:16") hashtags.push("#Shorts");
+  for (const word of keywords) {
+    if (hashtags.length >= 8) break;
+    hashtags.push("#" + word);
+  }
+
+  const parts = [];
+  if (sentences.length) {
+    let lead = sentences[0];
+    for (const sentence of sentences.slice(1)) {
+      if (lead.length + 1 + sentence.length > 280) break;
+      lead += " " + sentence;
+    }
+    if (lead.length > 280) lead = shortenTitle(lead, 280) + "\u2026";
+    parts.push(lead);
+  }
+  if (keywords.length > 1) {
+    parts.push(`In this video: ${keywords.slice(0, 5).join(", ")}.`);
+  }
+  const follow = String(options.follow || "").replace(/\s+/g, " ").trim();
+  if (follow) parts.push(follow);
+  if (hashtags.length) parts.push(hashtags.join(" "));
+  return { titles, description: parts.join("\n\n"), hashtags, keywords };
+}
+// [/pure:metadata]
+
+let lastMetadata = null;
+function makeMetadataSuggestions() {
+  const script = $("script").value.trim();
+  const hook = $("hook").value.trim();
+  const title = $("title").value.trim();
+  const named = title && !/^(my short|clipforge video)$/i.test(title);
+  if (!script && !hook && !named) {
+    $("metaStatus").textContent =
+      "Add a script first, then suggest the title and hashtags.";
+    return false;
+  }
+  lastMetadata = suggestMetadata(script, {
+    hook: deriveHook(script, hook, title),
+    format: style.aspect,
+    follow: $("follow").value,
+  });
+  $("metaTitles").innerHTML = lastMetadata.titles.map((t, i) =>
+    `<button class="ghost metaTitle" data-meta-title="${i}">${escapeHtml(t)}</button>`
+  ).join("");
+  $("metaDescription").value = lastMetadata.description;
+  $("metaHashtags").textContent = lastMetadata.hashtags.join(" ");
+  $("metaOut").hidden = false;
+  $("metaStatus").textContent =
+    "Suggestions ready \u2014 click a title to use it, then copy the " +
+    "description and hashtags into your upload.";
+  return true;
+}
+
+async function copyMetadataText(text, label) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    $("metaStatus").textContent = `${label} copied.`;
+  } catch {
+    $("metaStatus").textContent =
+      `Copy was blocked by the browser \u2014 select the ${label.toLowerCase()} and copy it manually.`;
+  }
+}
+
 // ---------- background music with auto-ducking ----------
 // Music sits under the narration: it swells in the pauses between
 // scenes and ducks down while the voice is speaking, with smooth
@@ -2274,7 +2420,8 @@ async function generate() {
       `· ${Math.round(totalDuration)}s · ${scenes.length} scenes · ${W}×${H} · ${(blob.size / 1048576).toFixed(1)} MB`;
     $("result").hidden = false;
     makeThumbnail();
-    status("Done — preview and matching thumbnail below, download when ready.");
+    makeMetadataSuggestions();
+    status("Done — preview, matching thumbnail and title/description/hashtags below, download when ready.");
   } catch (e) {
     console.error(e);
     status("Error: " + (e.message || e));
@@ -2468,6 +2615,21 @@ $("sfx").addEventListener("change", (e) => {
 });
 $("genBtn").addEventListener("click", generate);
 $("thumbBtn").addEventListener("click", makeThumbnail);
+$("metaBtn").addEventListener("click", makeMetadataSuggestions);
+$("metaTitles").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-meta-title]");
+  if (!btn || !lastMetadata) return;
+  const chosen = lastMetadata.titles[Number(btn.dataset.metaTitle)];
+  if (!chosen) return;
+  $("title").value = chosen;
+  $("metaStatus").textContent =
+    `Title set to "${chosen}" \u2014 regenerate the thumbnail to match.`;
+});
+$("copyDescBtn").addEventListener("click", () =>
+  copyMetadataText($("metaDescription").value, "Description"));
+$("copyTagsBtn").addEventListener("click", () =>
+  copyMetadataText(lastMetadata ? lastMetadata.hashtags.join(" ") : "",
+                   "Hashtags"));
 $("extractBtn").addEventListener("click", async () => {
   const file = $("inspo").files[0];
   if (!file) { $("styleStatus").textContent = "Pick a video first."; return; }

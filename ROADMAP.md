@@ -29,7 +29,7 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] Multiple inspiration videos blended into one style profile
 - [x] Saved style presets (one click reapply)
 - [x] Thumbnail generator matching the video style
-- [ ] Title, description and hashtag suggestions from the script
+- [x] Title, description and hashtag suggestions from the script
 - [ ] Stronger rewrite with a local LLM (full paraphrase, same meaning)
 
 ## Phase 1 — Core pipeline (done)
