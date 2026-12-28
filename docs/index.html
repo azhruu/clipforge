@@ -123,8 +123,12 @@
     <p id="wordCount"></p>
     <p style="margin:0 0 12px">
       <button class="ghost" id="rewriteBtn">✏️ Rewrite slightly</button>
+      <button class="ghost" id="paraphraseBtn">🤖 Rewrite fully (local AI)</button>
       <button class="ghost" id="undoBtn" hidden>↩ Undo rewrite</button>
-      <span style="color:var(--muted);font-size:14px">Make the extracted script your own before generating.</span>
+      <span style="color:var(--muted);font-size:14px">Make the extracted script your own before generating.
+      The full rewrite paraphrases every sentence with a small AI model that runs
+      in your browser (one-time ~390 MB download, then cached) — nothing is sent anywhere.</span>
+      <span id="rewriteStatus" style="display:block;color:var(--muted);font-size:14px;margin-top:6px"></span>
     </p>
     <div class="row">
       <select id="voice">
@@ -255,6 +259,6 @@ python3 -m venv .venv
   <footer>ClipForge by <a href="https://github.com/azhruu">Azhar Ali</a> ·
   MIT licensed · <a href="https://github.com/azhruu/clipforge">Source on GitHub</a></footer>
 </main>
-<script type="module" src="studio.js?v=18"></script>
+<script type="module" src="studio.js?v=19"></script>
 </body>
 </html>

@@ -2523,6 +2523,130 @@ function rewriteSlightly(text) {
   return out.replace(/\s+/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
 }
 
+
+// ---------- stronger rewrite (local LLM) ----------
+// Full paraphrase with a small instruct model running entirely in
+// the browser via Transformers.js -- the same stack as Whisper
+// extraction above. No paid API, nothing leaves the machine; the
+// q4 weights (~390 MB) download once on first use, then cache.
+const PARAPHRASE_MODEL = "HuggingFaceTB/SmolLM2-360M-Instruct";
+let paraphraser = null;
+
+function countWords(text) {
+  return text.trim().split(/\s+/).filter(Boolean).length;
+}
+
+// Split a script into sentence groups small enough for the model
+// to paraphrase without truncating; a single over-long sentence is
+// hard-split by words so no chunk ever exceeds the budget.
+function splitRewriteChunks(text, maxWords = 110) {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (!flat) return [];
+  const sentences = flat.match(/.*?[.!?]+(?=\s|$)|.+$/g) || [flat];
+  const chunks = [];
+  let current = "";
+  const push = () => { if (current.trim()) chunks.push(current.trim()); current = ""; };
+  for (const sentence of sentences) {
+    const s = sentence.trim();
+    if (!s) continue;
+    if (countWords(s) > maxWords) {
+      push();
+      const words = s.split(/\s+/);
+      for (let i = 0; i < words.length; i += maxWords) {
+        chunks.push(words.slice(i, i + maxWords).join(" "));
+      }
+    } else if (countWords(current) + countWords(s) > maxWords) {
+      push();
+      current = s;
+    } else {
+      current = current ? `${current} ${s}` : s;
+    }
+  }
+  push();
+  return chunks;
+}
+
+// Small models sometimes wrap the answer in quotes, a code fence or
+// a "Rewritten script:" label despite being told not to -- strip
+// that packaging so only the narration text reaches the script box.
+function cleanParaphraseOutput(raw) {
+  let out = String(raw || "").trim();
+  out = out.replace(/^```[a-z]*\s*/i, "").replace(/\s*```$/, "");
+  out = out.replace(/^(here(?:'s| is)(?: the)?(?: rewritten| paraphrased)?(?: script| text| version)?|rewritten(?: script| text| version)?|paraphrase)\s*:\s*/i, "");
+  if (out.length > 1 && ((out.startsWith('"') && out.endsWith('"')) ||
+      (out.startsWith("\u201c") && out.endsWith("\u201d")))) {
+    out = out.slice(1, -1).trim();
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+// A paraphrase that drops half the script, balloons, or loses a
+// number has changed the meaning, not just the wording -- reject it
+// so the caller can retry or keep the original untouched.
+function paraphraseLooksValid(original, rewritten) {
+  if (!rewritten) return false;
+  const ratio = countWords(rewritten) / Math.max(1, countWords(original));
+  if (ratio < 0.45 || ratio > 1.8) return false;
+  const numbers = original.match(/\d[\d,.]*/g) || [];
+  return numbers.every((n) => rewritten.includes(n));
+}
+
+function buildParaphraseMessages(chunk) {
+  return [
+    { role: "system", content:
+      "You rewrite video narration scripts. Paraphrase the user's " +
+      "text fully in your own words: change the sentence structure " +
+      "and vocabulary, but keep the exact same meaning, facts, " +
+      "names, numbers, order of ideas and roughly the same length. " +
+      "Write in a natural spoken style. Output only the rewritten " +
+      "text -- no introduction, labels, quotes or explanation." },
+    { role: "user", content: chunk },
+  ];
+}
+
+async function paraphraseWithLocalLLM(text, onProgress) {
+  if (!paraphraser) {
+    onProgress("Loading local AI writer\u2026");
+    const { pipeline } = await import(
+      "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm");
+    paraphraser = await pipeline("text-generation", PARAPHRASE_MODEL, {
+      dtype: "q4",
+      device: navigator.gpu ? "webgpu" : "wasm",
+      progress_callback: (p) => {
+        if (p.status === "progress" && p.total) {
+          onProgress(`Downloading local AI writer\u2026 ${Math.round(p.loaded / p.total * 100)}% (one time, then cached)`);
+        }
+      },
+    });
+  }
+  const chunks = splitRewriteChunks(text);
+  const rewritten = [];
+  for (let i = 0; i < chunks.length; i++) {
+    onProgress(chunks.length > 1
+      ? `Rewriting part ${i + 1} of ${chunks.length} with the local AI\u2026`
+      : "Rewriting with the local AI\u2026");
+    let cleaned = "";
+    // One retry at a steadier temperature if the first attempt
+    // drifts too far from the original meaning/length.
+    for (const temperature of [0.7, 0.4]) {
+      const output = await paraphraser(buildParaphraseMessages(chunks[i]), {
+        max_new_tokens: Math.min(512, Math.max(96, Math.ceil(countWords(chunks[i]) * 2.2))),
+        do_sample: true, temperature, top_p: 0.9,
+        repetition_penalty: 1.1,
+      });
+      cleaned = cleanParaphraseOutput(
+        output?.[0]?.generated_text?.at(-1)?.content ?? "");
+      if (paraphraseLooksValid(chunks[i], cleaned)) break;
+      cleaned = "";
+    }
+    if (!cleaned) {
+      throw new Error("The local AI rewrite drifted too far from your script, so nothing was changed. Try again, or use Rewrite slightly.");
+    }
+    rewritten.push(cleaned);
+  }
+  return rewritten.join(" ");
+}
+
 // ---------- wiring ----------
 $("analyzeBtn").addEventListener("click", async () => {
   const files = [...$("inspo").files];
@@ -2656,6 +2780,27 @@ $("rewriteBtn").addEventListener("click", () => {
   $("script").value = rewriteSlightly(current);
   $("script").dispatchEvent(new Event("input"));
   $("undoBtn").hidden = false;
+});
+$("paraphraseBtn").addEventListener("click", async () => {
+  const current = $("script").value.trim();
+  if (!current) { $("rewriteStatus").textContent = "Nothing to rewrite yet."; return; }
+  $("paraphraseBtn").disabled = true;
+  $("rewriteBtn").disabled = true;
+  try {
+    const rewritten = await paraphraseWithLocalLLM(current,
+      (msg) => { $("rewriteStatus").textContent = msg; });
+    scriptBeforeRewrite = current;
+    $("script").value = rewritten;
+    $("script").dispatchEvent(new Event("input"));
+    $("undoBtn").hidden = false;
+    $("rewriteStatus").textContent =
+      "Fully rewritten by the local AI \u2014 read it through, Undo brings the original back.";
+  } catch (e) {
+    $("rewriteStatus").textContent = "Error: " + (e.message || e);
+  } finally {
+    $("paraphraseBtn").disabled = false;
+    $("rewriteBtn").disabled = false;
+  }
 });
 $("undoBtn").addEventListener("click", () => {
   if (scriptBeforeRewrite !== null) {
