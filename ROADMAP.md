@@ -46,8 +46,9 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] In-browser studio on the project page (Kokoro voice, canvas scenes)
 
 ## Phase 2 — Local AI generation models
-- [ ] Research report: Wan 2.x vs LTX-Video vs HunyuanVideo vs CogVideoX
+- [x] Research report: Wan 2.x vs LTX-Video vs HunyuanVideo vs CogVideoX
       (VRAM, quality, licensing, speed, Windows/GPU compatibility)
+      — see MODEL-RESEARCH.md
 - [ ] ComfyUI backend integration with a modular scene interface
 - [ ] Local image generation per scene (Stable Diffusion / SDXL family)
 - [ ] Image-to-video scene generation
