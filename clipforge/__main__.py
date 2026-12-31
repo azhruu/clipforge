@@ -5,6 +5,9 @@
   python -m clipforge analyze V.mp4   print an inspo style profile
   python -m clipforge generate --script-file s.txt --title "My Short"
                               [--inspo V.mp4] [--voice piper|edge]
+                              [--scene-backend palette|comfyui]
+                              [--comfyui-url URL] [--comfyui-workflow F]
+  python -m clipforge backends   scene-backend availability
 """
 import argparse
 import json
@@ -13,6 +16,7 @@ import sys
 import urllib.request
 
 from .analyze import analyze
+from .backends import SCENE_BACKENDS, BackendError, backend_status
 from .generate import generate
 from .tts import VOICES_DIR
 
@@ -44,7 +48,20 @@ def main(argv=None):
     p_gen.add_argument("--title", default="ClipForge Video")
     p_gen.add_argument("--inspo")
     p_gen.add_argument("--voice", choices=["piper", "edge"], default="piper")
+    p_gen.add_argument("--scene-backend", choices=list(SCENE_BACKENDS),
+                       default="palette",
+                       help="palette (built-in) or comfyui (local "
+                            "ComfyUI server + API-format workflow)")
+    p_gen.add_argument("--comfyui-url",
+                       help="ComfyUI server URL "
+                            "(default http://127.0.0.1:8188)")
+    p_gen.add_argument("--comfyui-workflow",
+                       help="API-format workflow JSON with "
+                            "{{prompt}}/{{width}}/... placeholders")
     p_gen.add_argument("--out-dir", default="output")
+    p_backends = sub.add_parser("backends")
+    p_backends.add_argument("--comfyui-url")
+    p_backends.add_argument("--comfyui-workflow")
     args = parser.parse_args(argv)
 
     if args.command == "setup":
@@ -55,9 +72,20 @@ def main(argv=None):
         with open(args.script_file) as f:
             script = f.read()
         style = analyze(args.inspo) if args.inspo else None
-        info = generate(script, title=args.title, style=style,
-                        backend=args.voice, out_dir=args.out_dir)
+        try:
+            info = generate(script, title=args.title, style=style,
+                            backend=args.voice, out_dir=args.out_dir,
+                            scene_backend=args.scene_backend,
+                            comfyui_url=args.comfyui_url,
+                            comfyui_workflow=args.comfyui_workflow)
+        except BackendError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps(info, indent=2))
+    elif args.command == "backends":
+        print(json.dumps(backend_status(
+            comfyui_url=args.comfyui_url,
+            comfyui_workflow=args.comfyui_workflow), indent=2))
     else:
         from .app import serve
         serve()

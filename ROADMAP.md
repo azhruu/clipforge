@@ -49,7 +49,7 @@ One item per daily slot, in this order, in-browser studio first:
 - [x] Research report: Wan 2.x vs LTX-Video vs HunyuanVideo vs CogVideoX
       (VRAM, quality, licensing, speed, Windows/GPU compatibility)
       — see MODEL-RESEARCH.md
-- [ ] ComfyUI backend integration with a modular scene interface
+- [x] ComfyUI backend integration with a modular scene interface
 - [ ] Local image generation per scene (Stable Diffusion / SDXL family)
 - [ ] Image-to-video scene generation
 - [ ] Text-to-video scene generation where hardware allows

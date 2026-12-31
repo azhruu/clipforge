@@ -3,7 +3,7 @@ import os
 import re
 import tempfile
 
-from . import render, tts
+from . import backends, render, tts
 from .analyze import DEFAULT_STYLE
 
 STOPWORDS = {
@@ -63,9 +63,36 @@ def frame_size(style):
     return 1080, 1920
 
 
+def _pad_to_pan_width(image, out, width, height):
+    """Scale a backend still to cover the pan-sized backdrop canvas."""
+    from PIL import Image
+    target_w = int(width * render.PAN_RATIO)
+    img = Image.open(image).convert("RGB")
+    scale = max(target_w / img.width, height / img.height)
+    img = img.resize((round(img.width * scale),
+                      round(img.height * scale)))
+    left = (img.width - target_w) // 2
+    top = (img.height - height) // 2
+    img.crop((left, top, left + target_w, top + height)).save(out)
+    return out
+
+
 def generate(script, title="ClipForge Video", style=None, backend="piper",
-             out_dir="output"):
-    """Build a video from `script`. Returns an info dict."""
+             out_dir="output", scene_backend="palette",
+             comfyui_url=None, comfyui_workflow=None):
+    """Build a video from `script`. Returns an info dict.
+
+    `backend` picks the voice (piper/edge); `scene_backend` picks how
+    scene visuals are made (palette/comfyui, see backends.py). A
+    non-palette backend is checked up front so a missing workflow or
+    an unreachable server fails before any voiceover work is done.
+    """
+    scenes_maker = backends.get_scene_backend(
+        scene_backend, comfyui_url=comfyui_url,
+        comfyui_workflow=comfyui_workflow)
+    ready, reason = scenes_maker.available()
+    if not ready:
+        raise backends.BackendError(reason)
     style = style or DEFAULT_STYLE
     width, height = frame_size(style)
     palette = style.get("palette") or DEFAULT_STYLE["palette"]
@@ -80,15 +107,40 @@ def generate(script, title="ClipForge Video", style=None, backend="piper",
             audio = os.path.join(tmp, f"scene{i}.wav")
             _, spoken = tts.synthesize(scene, audio, backend)
             duration = spoken + 0.4
-            bg = render.make_background(
-                os.path.join(tmp, f"bg{i}.png"), width, height, palette,
-                keyword(scene), i, len(scenes))
             caption, caption_h = render.make_caption(
                 os.path.join(tmp, f"cap{i}.png"), width, scene)
             clip = os.path.join(tmp, f"clip{i}.mp4")
-            render.scene_clip(bg, caption, caption_h, audio, clip,
-                              width, height, duration,
-                              pan_left=(i % 2 == 0))
+            if scenes_maker.name == "palette":
+                bg = render.make_background(
+                    os.path.join(tmp, f"bg{i}.png"), width, height,
+                    palette, keyword(scene), i, len(scenes))
+                render.scene_clip(bg, caption, caption_h, audio, clip,
+                                  width, height, duration,
+                                  pan_left=(i % 2 == 0))
+            else:
+                request = backends.SceneRequest(
+                    index=i, total=len(scenes), text=scene,
+                    keyword=keyword(scene),
+                    prompt=backends.scene_prompt(
+                        scene, keyword(scene), palette),
+                    width=width, height=height,
+                    duration_seconds=duration, palette=palette,
+                    seed=1000 + i)
+                result = scenes_maker.generate_scene(
+                    request, os.path.join(tmp, f"scene{i}.mp4"))
+                if result.is_video:
+                    render.video_scene_clip(
+                        result.path, caption, caption_h, audio, clip,
+                        width, height, duration)
+                else:
+                    # A still from the backend is a backdrop like the
+                    # palette one, but it is frame-sized, not wider:
+                    # pad it to the pan width scene_clip() crops from.
+                    bg = os.path.join(tmp, f"bg{i}.png")
+                    _pad_to_pan_width(result.path, bg, width, height)
+                    render.scene_clip(bg, caption, caption_h, audio,
+                                      clip, width, height, duration,
+                                      pan_left=(i % 2 == 0))
             clips.append(clip)
             total += duration
         render.concat_clips(clips, out_path)
@@ -101,4 +153,5 @@ def generate(script, title="ClipForge Video", style=None, backend="piper",
         "width": width,
         "height": height,
         "backend": backend,
+        "scene_backend": scenes_maker.name,
     }

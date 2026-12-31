@@ -144,6 +144,40 @@ def scene_clip(bg, caption_png, caption_h, audio, out, width, height,
     return out
 
 
+def video_scene_clip(video, caption_png, caption_h, audio, out, width,
+                     height, duration):
+    """One scene from a generated clip instead of a still backdrop.
+
+    The clip is looped if it is shorter than the narration and
+    trimmed if longer, scaled to cover the frame and centre-cropped
+    (a backend may return a slightly different size than asked), then
+    the caption card and voiceover go on exactly as in scene_clip().
+    """
+    caption_y = height - caption_h - int(height * 0.10)
+    filt = (
+        f"[0:v]scale=w={width}:h={height}:"
+        f"force_original_aspect_ratio=increase,"
+        f"crop=w={width}:h={height},fps=30,setsar=1[base];"
+        f"[base][1:v]overlay=x=0:y={caption_y}:"
+        f"enable='between(t,0.15,{duration:.3f})'[v]"
+    )
+    subprocess.run(
+        ["ffmpeg", "-v", "quiet", "-y",
+         "-stream_loop", "-1", "-i", video,
+         "-loop", "1", "-i", caption_png,
+         "-i", audio,
+         "-filter_complex", filt,
+         "-map", "[v]", "-map", "2:a",
+         "-t", f"{duration:.3f}", "-r", "30",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+         "-pix_fmt", "yuv420p",
+         "-af", "apad", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
+         out],
+        check=True, timeout=600,
+    )
+    return out
+
+
 def concat_clips(clips, out):
     list_file = out + ".list.txt"
     with open(list_file, "w") as f:
