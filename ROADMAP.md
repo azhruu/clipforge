@@ -50,7 +50,7 @@ One item per daily slot, in this order, in-browser studio first:
       (VRAM, quality, licensing, speed, Windows/GPU compatibility)
       — see MODEL-RESEARCH.md
 - [x] ComfyUI backend integration with a modular scene interface
-- [ ] Local image generation per scene (Stable Diffusion / SDXL family)
+- [x] Local image generation per scene (Stable Diffusion / SDXL family)
 - [ ] Image-to-video scene generation
 - [ ] Text-to-video scene generation where hardware allows
 - [ ] Regenerate a single scene without restarting the project

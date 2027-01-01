@@ -6,6 +6,12 @@ scene was made:
 
 - ``palette`` -- the built-in Pillow backdrop (gradient, glow shapes,
   keyword typography). Always available, no downloads.
+- ``sd-image`` -- local Stable Diffusion / SDXL image generation per
+  scene: a built-in txt2img workflow (checkpoint loader, positive /
+  negative CLIP text encode, empty latent, KSampler, VAE decode, save
+  image) run on the user's own ComfyUI server, so the only setup is
+  naming a checkpoint already in ComfyUI's ``models/checkpoints``
+  folder. The still becomes the scene's panning backdrop.
 - ``comfyui`` -- a locally running ComfyUI server driven over its HTTP
   API. The user supplies a workflow exported from ComfyUI in API format
   ("Save (API Format)"); ClipForge fills in the per-scene values,
@@ -32,11 +38,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 DEFAULT_COMFYUI_URL = "http://127.0.0.1:8188"
 COMFYUI_URL_ENV = "CLIPFORGE_COMFYUI_URL"
 COMFYUI_WORKFLOW_ENV = "CLIPFORGE_COMFYUI_WORKFLOW"
+SD_CHECKPOINT_ENV = "CLIPFORGE_SD_CHECKPOINT"
 
 _NUMERIC_FIELDS = {"width", "height", "fps", "frames", "seed",
                    "scene_index"}
@@ -313,27 +320,169 @@ class ComfyUIBackend(SceneBackend):
             "node (e.g. Save Video / Save Image).")
 
 
-SCENE_BACKENDS = ("palette", "comfyui")
+
+def sd_latent_size(width, height, max_side=1024):
+    """Latent size for an SD/SDXL still at the frame's aspect ratio.
+
+    Diffusion models work best near their training resolution, so the
+    frame is scaled down until its longest side is `max_side` (the
+    pipeline upscales the still to the backdrop canvas afterwards),
+    and each side is rounded to a multiple of 8 as the VAE requires.
+    """
+    scale = min(1.0, max_side / max(width, height))
+    def side(value):
+        return max(64, round(value * scale / 8) * 8)
+    return side(width), side(height)
+
+
+def sd_txt2img_workflow(checkpoint, steps=25, cfg=7.0,
+                        sampler="euler", scheduler="normal"):
+    """Built-in SD/SDXL txt2img workflow in ComfyUI API format.
+
+    Standard core nodes only -- no custom nodes to install. Per-scene
+    values stay as {{placeholders}} for fill_workflow().
+    """
+    if not checkpoint:
+        raise BackendError("no Stable Diffusion checkpoint named")
+    if steps < 1:
+        raise BackendError(f"SD steps must be at least 1, got {steps}")
+    if cfg <= 0:
+        raise BackendError(f"SD cfg must be positive, got {cfg}")
+    return {
+        "1": {"class_type": "CheckpointLoaderSimple",
+              "inputs": {"ckpt_name": checkpoint}},
+        "2": {"class_type": "CLIPTextEncode",
+              "inputs": {"clip": ["1", 1], "text": "{{prompt}}"}},
+        "3": {"class_type": "CLIPTextEncode",
+              "inputs": {"clip": ["1", 1],
+                         "text": "{{negative_prompt}}"}},
+        "4": {"class_type": "EmptyLatentImage",
+              "inputs": {"width": "{{width}}", "height": "{{height}}",
+                         "batch_size": 1}},
+        "5": {"class_type": "KSampler",
+              "inputs": {"model": ["1", 0], "positive": ["2", 0],
+                         "negative": ["3", 0], "latent_image": ["4", 0],
+                         "seed": "{{seed}}", "steps": steps, "cfg": cfg,
+                         "sampler_name": sampler,
+                         "scheduler": scheduler, "denoise": 1.0}},
+        "6": {"class_type": "VAEDecode",
+              "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
+        "7": {"class_type": "SaveImage",
+              "inputs": {"images": ["6", 0],
+                         "filename_prefix": "{{filename_prefix}}"}},
+    }
+
+
+class SDImageBackend(ComfyUIBackend):
+    """One SD/SDXL still per scene from a local ComfyUI server.
+
+    Unlike the generic ``comfyui`` backend there is no workflow file
+    to export: ClipForge ships the txt2img workflow and the user only
+    names a checkpoint (SD 1.5 / SDXL family) already present in
+    ComfyUI's ``models/checkpoints`` folder, via ``--sd-checkpoint``
+    or the ``CLIPFORGE_SD_CHECKPOINT`` environment variable. Nothing
+    is downloaded and no paid API is involved.
+    """
+    name = "sd-image"
+
+    def __init__(self, base_url=None, checkpoint=None, steps=25,
+                 cfg=7.0, sampler="euler", scheduler="normal",
+                 timeout=1800, poll_seconds=2.0):
+        super().__init__(base_url=base_url, workflow=None,
+                         timeout=timeout, poll_seconds=poll_seconds)
+        self.checkpoint = checkpoint or os.environ.get(SD_CHECKPOINT_ENV)
+        self.steps = steps
+        self.cfg = cfg
+        self.sampler = sampler
+        self.scheduler = scheduler
+
+    def load_workflow(self):
+        if not self.checkpoint:
+            raise BackendError(
+                "no Stable Diffusion checkpoint given: put an SD/SDXL "
+                "checkpoint in ComfyUI's models/checkpoints folder "
+                "and pass --sd-checkpoint NAME (or set "
+                f"{SD_CHECKPOINT_ENV}).")
+        return sd_txt2img_workflow(self.checkpoint, steps=self.steps,
+                                   cfg=self.cfg, sampler=self.sampler,
+                                   scheduler=self.scheduler)
+
+    def _server_checkpoints(self):
+        """Checkpoint names the server offers, or None if unreadable."""
+        try:
+            info = self._json("/object_info/CheckpointLoaderSimple",
+                              timeout=5)
+            required = (info["CheckpointLoaderSimple"]["input"]
+                        ["required"]["ckpt_name"])
+            names = required[0]
+        except (BackendError, KeyError, IndexError, TypeError):
+            return None
+        return names if isinstance(names, list) else None
+
+    def available(self):
+        try:
+            self.load_workflow()
+        except BackendError as exc:
+            return False, str(exc)
+        try:
+            stats = self._json("/system_stats", timeout=5)
+        except BackendError as exc:
+            return False, str(exc)
+        names = self._server_checkpoints()
+        if names is not None and self.checkpoint not in names:
+            offered = ", ".join(names[:8]) or "none"
+            return False, (
+                f"checkpoint {self.checkpoint!r} is not in ComfyUI's "
+                f"models/checkpoints folder (server offers: {offered}); "
+                "pass --sd-checkpoint with one of those names.")
+        devices = stats.get("devices") or []
+        device = devices[0].get("name", "unknown device") if devices \
+            else "unknown device"
+        return True, (f"SD checkpoint {self.checkpoint} on ComfyUI at "
+                      f"{self.base_url} ({device})")
+
+    def generate_scene(self, request, out_path):
+        # Generate near the model's native resolution, not at full
+        # frame size; the pipeline scales the still up to the
+        # backdrop canvas, and a 1080x1920 latent would crawl or OOM
+        # on the cards SD/SDXL usually runs on.
+        width, height = sd_latent_size(request.width, request.height)
+        result = super().generate_scene(
+            replace(request, width=width, height=height), out_path)
+        result.metadata.update({"checkpoint": self.checkpoint,
+                                "generated_width": width,
+                                "generated_height": height})
+        return result
+
+
+SCENE_BACKENDS = ("palette", "comfyui", "sd-image")
 
 
 def get_scene_backend(name="palette", comfyui_url=None,
-                      comfyui_workflow=None):
+                      comfyui_workflow=None, sd_checkpoint=None,
+                      sd_steps=25, sd_cfg=7.0):
     """Build a scene backend by name; unknown names fail loudly."""
     if name == "palette":
         return PaletteBackend()
     if name == "comfyui":
         return ComfyUIBackend(base_url=comfyui_url,
                               workflow=comfyui_workflow)
+    if name == "sd-image":
+        return SDImageBackend(base_url=comfyui_url,
+                              checkpoint=sd_checkpoint,
+                              steps=sd_steps, cfg=sd_cfg)
     raise BackendError(
         f"unknown scene backend {name!r}; choose one of "
         + ", ".join(SCENE_BACKENDS))
 
 
-def backend_status(comfyui_url=None, comfyui_workflow=None):
+def backend_status(comfyui_url=None, comfyui_workflow=None,
+                   sd_checkpoint=None):
     """Availability of every scene backend, for CLI/UI display."""
     status = []
     for name in SCENE_BACKENDS:
-        backend = get_scene_backend(name, comfyui_url, comfyui_workflow)
+        backend = get_scene_backend(name, comfyui_url, comfyui_workflow,
+                                    sd_checkpoint=sd_checkpoint)
         ready, reason = backend.available()
         status.append({"backend": name, "ready": ready,
                        "detail": reason})

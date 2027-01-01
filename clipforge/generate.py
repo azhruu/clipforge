@@ -79,17 +79,20 @@ def _pad_to_pan_width(image, out, width, height):
 
 def generate(script, title="ClipForge Video", style=None, backend="piper",
              out_dir="output", scene_backend="palette",
-             comfyui_url=None, comfyui_workflow=None):
+             comfyui_url=None, comfyui_workflow=None,
+             sd_checkpoint=None, sd_steps=25, sd_cfg=7.0):
     """Build a video from `script`. Returns an info dict.
 
     `backend` picks the voice (piper/edge); `scene_backend` picks how
-    scene visuals are made (palette/comfyui, see backends.py). A
-    non-palette backend is checked up front so a missing workflow or
-    an unreachable server fails before any voiceover work is done.
+    scene visuals are made (palette/comfyui/sd-image, see
+    backends.py). A non-palette backend is checked up front so a
+    missing workflow or checkpoint, or an unreachable server, fails
+    before any voiceover work is done.
     """
     scenes_maker = backends.get_scene_backend(
         scene_backend, comfyui_url=comfyui_url,
-        comfyui_workflow=comfyui_workflow)
+        comfyui_workflow=comfyui_workflow, sd_checkpoint=sd_checkpoint,
+        sd_steps=sd_steps, sd_cfg=sd_cfg)
     ready, reason = scenes_maker.available()
     if not ready:
         raise backends.BackendError(reason)
